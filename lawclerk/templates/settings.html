@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Settings · Law Clerk{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<p>Keys are encrypted before they are stored and are never shown again.</p>
+{% macro key(service, name, link, about) %}
+<form class="panel key" data-service="{{ service }}">
+  <label for="key-{{ service }}">{{ name }}</label>
+  <p class="hint">{{ about }} <a href="{{ link }}" target="_blank" rel="noopener">Get one</a>.</p>
+  <div class="row">
+    <input type="password" id="key-{{ service }}" autocomplete="off" spellcheck="false" placeholder="{{ 'Saved. Paste a new one to replace it.' if service in saved else 'Paste it here' }}">
+    <button type="submit">Save</button>
+    <button type="button" class="plain remove" {% if service not in saved %}hidden{% endif %}>Remove</button>
+  </div>
+  <p class="status" role="status"></p>
+</form>
+{% endmacro %}
+<h2>Case law</h2>
+{{ key("courtlistener", "CourtListener token", "https://www.courtlistener.com/profile/api-token/", "Needed to look up cases. A free account allows 125 requests a day, about one for each new case plus one for each brief.") }}
+<h2>AI models</h2>
+<p>You only need a key for the company whose model you want to use.</p>
+{{ key("anthropic", "Anthropic key", "https://platform.claude.com/settings/keys", "For Claude models.") }}
+{{ key("openai", "OpenAI key", "https://platform.openai.com/api-keys", "For GPT models.") }}
+{{ key("google", "Google Gemini key", "https://aistudio.google.com/apikey", "For Gemini models.") }}
+{% endblock %}
+{% block scripts %}<script src="/static/settings.js"></script>{% endblock %}

@@ -1,0 +1,216 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from lawclerk import app as app_module
+from lawclerk import support
+from lawclerk.app import create_app
+from lawclerk.config import Config, from_environment
+from lawclerk.models import ModelAccessError, ModelError
+from lawclerk.store import SqliteStore
+from lawclerk.support import Finding, Findings
+
+BRIEF = """
+Judges start with the claims.
+“[T]he claims of a patent define the invention.”
+Phillips v. AWH Corp., 415 F.3d 1303, 1312 (Fed. Cir. 2005).
+
+Words keep their “ordinary and usual meaning to a skilled reader.” Id. at 1312.
+
+Yet “dictionaries always control the outcome.” Id. at 1330.
+
+Eight factors apply. Smith v. Jones, 287 F.2d 492, 495 (2d Cir. 1961).
+
+A made up rule. Nobody v. Nowhere, 999 F.3d 123 (Fed. Cir. 2021). See 35 U.S.C. § 101.
+"""
+
+
+def start(client, model="", text=BRIEF):
+    response = client.post("/api/checks", files={"file": ("brief.txt", text.encode())}, data={"model": model})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def finish(client, check_id, limit=30):
+    for _ in range(limit):
+        report = client.post(f"/api/checks/{check_id}/step").json()
+        if report["status"] != "running":
+            return report
+    raise AssertionError("The check never finished.")
+
+
+def flags(report, name):
+    return " | ".join(flag["text"] for a in report["authorities"] if a["name"] == name for flag in a["flags"])
+
+
+def test_whole_check(client, court):
+    report = finish(client, start(client))
+    assert report["status"] == "done"
+    levels = {a["name"] or a["cites"][0]: a["level"] for a in report["authorities"]}
+    assert levels == {
+        "Phillips v. AWH Corp.": "problem",
+        "Smith v. Jones": "problem",
+        "Nobody v. Nowhere": "problem",
+        "35 U.S.C. § 101": "clear",
+    }
+    phillips = flags(report, "Phillips v. AWH Corp.")
+    assert "define the invention" not in phillips
+    assert "“ordinary and usual meaning to a skilled reader.” does not match" in phillips
+    assert "is on page 1313, not 1312" in phillips
+    assert "separate opinion (dissent)" in phillips
+    assert "different case: Polaroid" in flags(report, "Smith v. Jones")
+    assert "No case was found" in flags(report, "Nobody v. Nowhere")
+
+
+def test_only_citations_are_sent_and_repeat_checks_use_the_cache(client, court):
+    finish(client, start(client))
+    lookup = court.requests[0].content.decode()
+    assert "415+F.3d+1303" in lookup and "Judges" not in lookup and "Phillips" not in lookup
+    first = len(court.requests)
+    finish(client, start(client))
+    # Only the citation that was not found is asked about again.
+    assert len(court.requests) == first + 1
+
+
+def test_limit_pauses_and_then_continues(client, court):
+    court.limit_after = 1
+    check_id = start(client)
+    report = finish(client, check_id)
+    assert report["status"] == "waiting" and report["until"]
+    court.limit_after = None
+    assert finish(client, check_id)["status"] == "done"
+
+
+def test_bad_token_pauses_with_an_explanation(client):
+    client.put("/api/keys", json={"service": "courtlistener", "key": "bad"})
+    report = finish(client, start(client))
+    assert report["status"] == "paused" and "token" in report["message"]
+
+
+def use_model(client, monkeypatch, answer):
+    client.put("/api/keys", json={"service": "anthropic", "key": "secret"})
+    seen = []
+
+    def ask(model, key, system, prompt, shape):
+        seen.append((key, prompt))
+        if isinstance(answer, Exception):
+            raise answer
+        return Findings(findings=answer)
+
+    monkeypatch.setattr(support, "ask", ask)
+    return seen
+
+
+def test_ai_review(client, monkeypatch):
+    real = "the claims of a patent define the invention"
+    seen = use_model(
+        client,
+        monkeypatch,
+        [
+            Finding(place=0, verdict="supports", reason="Yes.", passage=real),
+            Finding(place=1, verdict="does_not", reason="No.", passage="The court never wrote these particular words."),
+            Finding(place=7, verdict="supports", reason="Not a real place.", passage=""),
+        ],
+    )
+    report = finish(client, start(client, "claude-opus-5-6"))
+    assert report["status"] == "done"
+    # Only Phillips reaches the model: the others are missing or a different case.
+    assert len(seen) == 1 and seen[0][0] == "secret"
+    [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
+    findings = [use["finding"] for use in phillips["uses"]]
+    assert findings[0]["passage"] == real and findings[0]["page"] == "1312"
+    assert findings[1]["passage_failed"] and findings[1]["passage"] == ""
+    assert findings[2]["verdict"] == "unclear"
+    assert "do not rely on its view" in flags(report, "Phillips v. AWH Corp.")
+
+
+def test_model_that_keeps_failing_is_reported_not_hidden(client, monkeypatch):
+    use_model(client, monkeypatch, ModelError("It broke."))
+    report = finish(client, start(client, "claude-opus-5-6"))
+    assert report["status"] == "done"
+    assert "AI review did not finish. It broke." in flags(report, "Phillips v. AWH Corp.")
+
+
+def test_bad_model_key_pauses(client, monkeypatch):
+    use_model(client, monkeypatch, ModelAccessError("Anthropic did not accept your API key."))
+    assert finish(client, start(client, "claude-opus-5-6"))["status"] == "paused"
+
+
+def test_model_needs_a_key(client):
+    response = client.post("/api/checks", files={"file": ("b.txt", b"x")}, data={"model": "gpt-6.3-astra"})
+    assert response.status_code == 400 and "OpenAI key" in response.json()["detail"]
+
+
+def test_two_tabs_do_not_work_at_once(client, config):
+    check_id = start(client)
+    store = SqliteStore(config.data_dir / "test.db")
+    assert store.lease(check_id, 60)
+    assert client.post(f"/api/checks/{check_id}/step").json()["busy"]
+
+
+def test_keys_are_encrypted_and_never_shown(client, config):
+    client.put("/api/keys", json={"service": "openai", "key": "sk-very-secret"})
+    assert b"sk-very-secret" not in (config.data_dir / "test.db").read_bytes()
+    assert "sk-very-secret" not in client.get("/settings").text
+
+
+def test_delete(client):
+    check_id = start(client)
+    assert client.delete(f"/api/checks/{check_id}").status_code == 200
+    assert client.get(f"/api/checks/{check_id}").status_code == 404
+
+
+def test_other_sites_cannot_make_changes(client):
+    response = client.put("/api/keys", json={"service": "openai", "key": "x"}, headers={"sec-fetch-site": "cross-site"})
+    assert response.status_code == 403
+
+
+@pytest.fixture
+def hosted(config, court, monkeypatch):
+    hosted = Config(
+        local=False,
+        session_secret="s",
+        encryption_key=config.encryption_key,
+        google_client_id="id",
+        allowed_emails=frozenset({"a@example.com", "b@example.com"}),
+    )
+    people = {
+        "a": {"sub": "1", "email": "A@example.com", "email_verified": True},
+        "b": {"sub": "2", "email": "b@example.com", "email_verified": True},
+        "stranger": {"sub": "3", "email": "c@example.com", "email_verified": True},
+        "unverified": {"sub": "4", "email": "a@example.com", "email_verified": False},
+    }
+    monkeypatch.setattr(app_module.id_token, "verify_oauth2_token", lambda token, *_: people[token])
+    app = create_app(hosted, SqliteStore(config.data_dir / "hosted.db"))
+    return lambda: TestClient(app, base_url="https://testserver", follow_redirects=False)
+
+
+def test_sign_in_is_required(hosted):
+    client = hosted()
+    assert client.get("/").headers["location"] == "/sign-in"
+    assert client.get("/api/checks/x").status_code == 401
+    for person in ("stranger", "unverified"):
+        assert client.post("/api/sign-in", json={"credential": person}).status_code == 403
+    assert client.get("/").status_code == 303
+
+
+def test_people_cannot_see_each_others_checks(hosted):
+    a, b = hosted(), hosted()
+    assert a.post("/api/sign-in", json={"credential": "a"}).status_code == 200
+    assert b.post("/api/sign-in", json={"credential": "b"}).status_code == 200
+    check_id = start(a)
+    assert a.get(f"/checks/{check_id}").status_code == 200
+    for method, path in [
+        ("GET", f"/checks/{check_id}"),
+        ("GET", f"/api/checks/{check_id}"),
+        ("POST", f"/api/checks/{check_id}/step"),
+        ("DELETE", f"/api/checks/{check_id}"),
+    ]:
+        assert b.request(method, path).status_code == 404
+    assert check_id not in b.get("/").text
+
+
+def test_local_mode_refuses_to_run_on_cloud_run(monkeypatch):
+    monkeypatch.setenv("LAWCLERK_LOCAL", "1")
+    monkeypatch.setenv("K_SERVICE", "law-clerk")
+    with pytest.raises(RuntimeError):
+        from_environment()
