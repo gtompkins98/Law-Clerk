@@ -9,7 +9,8 @@ for (const form of document.querySelectorAll(".key")) {
       input.value = "";
       input.placeholder = saved ? "Saved. Paste a new one to replace it." : "Paste it here";
       remove.hidden = !saved;
-      status.textContent = saved ? "Saved." : "Removed.";
+      if (saved) status.replaceChildren("Saved. ", el("a", { href: "/" }, "Check a brief"));
+      else status.textContent = "Removed.";
     } catch (error) {
       status.textContent = error.message;
     }

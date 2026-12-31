@@ -214,3 +214,7 @@ def test_local_mode_refuses_to_run_on_cloud_run(monkeypatch):
     monkeypatch.setenv("K_SERVICE", "law-clerk")
     with pytest.raises(RuntimeError):
         from_environment()
+
+
+def test_settings_has_a_way_back_to_checking(client):
+    assert '<a href="/" >Check citations</a>' in client.get("/settings").text

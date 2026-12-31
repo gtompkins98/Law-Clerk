@@ -39,15 +39,37 @@ little. See also the [allowed uses](https://free.law/membership/allowed-api-usag
 
 ## Run it on your own computer
 
-Install [uv](https://docs.astral.sh/uv/), then:
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. Download the code and go into its folder. On a Mac, in Terminal:
 
-```sh
-uv sync
-LAWCLERK_LOCAL=1 uv run uvicorn --factory lawclerk.app:create_app
-```
+   ```sh
+   cd ~
+   curl -L -o law-clerk.zip https://github.com/gtompkins98/law-clerk/archive/refs/heads/main.zip
+   unzip law-clerk.zip
+   cd Law-Clerk-main
+   ```
 
-Open http://127.0.0.1:8000 and add your keys in Settings. This mode has no sign-in and keeps its data
-in `.data/`.
+   If the repository is private, download the zip from its GitHub page instead (Code, then Download ZIP).
+3. Install what the app needs. Run this inside that folder:
+
+   ```sh
+   uv sync
+   ```
+
+4. Start the app:
+
+   ```sh
+   LAWCLERK_LOCAL=1 uv run uvicorn --factory lawclerk.app:create_app
+   ```
+
+5. Open http://127.0.0.1:8000, add your keys in Settings, then choose "Check citations".
+
+Keep the Terminal window open while you use the app, and press Control-C there to stop it. To start it
+again later, go back to the folder (`cd ~/Law-Clerk-main`) and repeat step 4.
+
+"Failed to spawn: uvicorn" means the command ran outside the app's folder or before `uv sync` finished.
+
+This mode has no sign-in and keeps its data, including your saved keys, in `.data/` inside the folder.
 
 ## Put it on Google Cloud Run
 
