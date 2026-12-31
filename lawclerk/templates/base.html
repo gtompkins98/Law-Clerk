@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Law Clerk{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/">Law Clerk</a>
+    {% if email or local %}
+    <nav>
+      <a href="/settings">Settings</a>
+      {% if email %}<button class="plain" id="sign-out" title="{{ email }}">Sign out</button>{% endif %}
+    </nav>
+    {% endif %}
+  </header>
+  <main>{% block main %}{% endblock %}</main>
+  <script src="/static/common.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

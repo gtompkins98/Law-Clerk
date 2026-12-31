@@ -1,0 +1,354 @@
+"""Run a check one small step at a time.
+
+The browser asks for each step. That keeps Cloud Run simple (no background workers), lets a
+check pause when CourtListener's limits are reached, and lets it pick up where it left off.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+
+from .citations import Extraction
+from .courtlistener import (
+    LOOKUP_BATCH,
+    CourtListener,
+    CourtListenerAccessError,
+    CourtListenerError,
+    RateLimited,
+)
+from .models import BY_ID, ModelAccessError, ModelError
+from .names import compare_names
+from .quotes import OpinionText, find_quote, pages_in_pin, parse_opinion
+from .store import Record, Store
+from .support import judge, kind_label, too_long
+
+MAX_TRIES = 3
+LEASE_SECONDS = 700
+
+
+def new_records(extraction: Extraction) -> list[Record]:
+    records = []
+    for authority in extraction.authorities:
+        record = asdict(authority)
+        checkable = authority.kind == "case" and not authority.unverifiable
+        record |= {
+            "lookup": "pending" if checkable else "skipped",
+            "text": "pending" if checkable else "skipped",
+            "ai": "pending" if checkable else "skipped",
+            "case": None,
+            "tries": 0,
+            "error": "",
+        }
+        records.append(record)
+    return records
+
+
+def _slug(cite: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", cite.lower()).strip("-")
+
+
+class Checker:
+    def __init__(
+        self,
+        store: Store,
+        check: Record,
+        courtlistener: Callable[[], CourtListener],
+        model_key: Callable[[str], str],
+    ):
+        self.store = store
+        self.check = check
+        self.id = check["id"]
+        self._courtlistener = courtlistener
+        self._model_key = model_key
+
+    def step(self) -> Record:
+        """Do one unit of work and return the fields that changed on the check."""
+        fields = self._step()
+        self.store.update_check(self.id, fields)
+        return fields
+
+    def _step(self) -> Record:
+        records = self.store.authorities(self.id)
+        limited: RateLimited | None = None
+        try:
+            if any(r["lookup"] == "pending" for r in records):
+                try:
+                    return self._look_up(records)
+                except RateLimited as error:
+                    limited = error
+            # Finish cases whose text is already here before asking for more, so that a
+            # CourtListener limit does not hold up the AI review.
+            if self.check.get("model"):
+                for number, record in enumerate(records):
+                    if record["text"] == "done" and record["ai"] == "pending":
+                        return self._judge(number, record)
+            if limited:
+                raise limited
+            for number, record in enumerate(records):
+                if record["lookup"] == "done" and record["text"] == "pending":
+                    return self._read(number, record)
+        except RateLimited as error:
+            return {"status": "waiting", "until": error.until.astimezone(UTC).isoformat(), "message": str(error)}
+        except (CourtListenerAccessError, ModelAccessError) as error:
+            return {"status": "paused", "message": f"{error} Update it in Settings, then resume."}
+        return {"status": "done", "message": "", "finished": datetime.now(UTC).isoformat()}
+
+    # --- Does the case exist? -------------------------------------------------------
+
+    def _look_up(self, records: list[Record]) -> Record:
+        wanted: list[str] = []
+        known: dict[str, Record] = {}
+        for record in records:
+            if record["lookup"] != "pending":
+                continue
+            for cite in record["cites"]:
+                cached = self.store.cache_get(f"citations/{_slug(cite)}")
+                if cached:
+                    known[cite] = cached
+                elif len(wanted) < LOOKUP_BATCH:
+                    wanted.append(cite)
+        if wanted:
+            try:
+                found = self._courtlistener().look_up(wanted)
+            except (RateLimited, CourtListenerAccessError):
+                raise
+            except CourtListenerError as error:
+                failures = self.check.get("failures", 0) + 1
+                if failures >= MAX_TRIES:
+                    return {"status": "paused", "message": f"{error} Resume to try again.", "failures": 0}
+                return {"status": "running", "failures": failures}
+            for cite in wanted:
+                if cite in found:
+                    known[cite] = asdict(found[cite])
+                    if found[cite].status == 200:
+                        self.store.cache_put(f"citations/{_slug(cite)}", known[cite])
+                else:
+                    # Sent but not recognized as a citation at all.
+                    known[cite] = {"status": 400, "clusters": []}
+        for number, record in enumerate(records):
+            if record["lookup"] == "pending" and all(cite in known for cite in record["cites"]):
+                self._settle(record, [known[cite] for cite in record["cites"]])
+                self.store.save_authority(self.id, number, record)
+        return {"status": "running", "message": "", "failures": 0}
+
+    def _settle(self, record: Record, lookups: list[Record]) -> None:
+        """Choose the case at the citation and compare it with the one the brief named."""
+        record["lookup"] = "done"
+        clusters = [cluster for lookup in lookups for cluster in lookup["clusters"]]
+        if not clusters:
+            unknown = all(lookup["status"] == 400 for lookup in lookups)
+            record["found"] = "unknown_reporter" if unknown else "not_found"
+            record["text"] = record["ai"] = "skipped"
+            return
+        order = {"same": 0, "partial": 1, "different": 2}
+        ranked = [(compare_names(record["name"], c["name"], c.get("full_name", "")), c) for c in clusters]
+        match, best = min(ranked, key=lambda pair: order[pair[0]])
+        record["found"] = "found"
+        record["name_match"] = match
+        record["case"] = best
+        record["missing_cites"] = [
+            cite for cite, lookup in zip(record["cites"], lookups, strict=True) if not lookup["clusters"]
+        ]
+        record["split_cites"] = any(
+            lookup["clusters"] and best["id"] not in {c["id"] for c in lookup["clusters"]} for lookup in lookups
+        )
+        if match == "different" or not best["opinions"]:
+            # Comparing quotations with some other case would only mislead.
+            record["text"] = "skipped" if match == "different" else "unavailable"
+            record["ai"] = "skipped"
+
+    # --- Do the quotations match? ---------------------------------------------------
+
+    def _opinions(self, record: Record, fetch: bool) -> list[OpinionText]:
+        opinions = []
+        for opinion_id in record["case"]["opinions"]:
+            data = self.store.cache_get(f"opinions/{opinion_id}")
+            if data is None:
+                if not fetch:
+                    raise CourtListenerError("The opinion is no longer stored.")
+                data = self._courtlistener().opinion(opinion_id)
+                self.store.cache_put(f"opinions/{opinion_id}", data)
+            opinions.append(parse_opinion(data["type"], data["html"], data["plain"]))
+        opinions = [opinion for opinion in opinions if opinion.text.strip()]
+        return sorted(opinions, key=lambda opinion: opinion.kind)
+
+    def _read(self, number: int, record: Record) -> Record:
+        try:
+            opinions = self._opinions(record, fetch=True)
+        except (RateLimited, CourtListenerAccessError):
+            raise
+        except CourtListenerError as error:
+            record["tries"] += 1
+            if record["tries"] >= MAX_TRIES:
+                record["text"], record["ai"], record["error"] = "failed", "skipped", str(error)
+            self.store.save_authority(self.id, number, record)
+            return {"status": "running", "message": ""}
+        record["tries"] = 0
+        if opinions:
+            for use in record["uses"]:
+                use["quote_results"] = [self._compare(quote, use, opinions) for quote in use["quotes"]]
+            record["text"] = "done"
+            if not self.check.get("model"):
+                record["ai"] = "skipped"
+            elif too_long(opinions):
+                record["ai"], record["error"] = "failed", "This opinion is too long for the AI review."
+            elif not any(use["proposition"] for use in record["uses"]):
+                record["ai"] = "skipped"
+        else:
+            record["text"], record["ai"] = "unavailable", "skipped"
+        self.store.save_authority(self.id, number, record)
+        return {"status": "running", "message": ""}
+
+    @staticmethod
+    def _compare(quote: str, use: Record, opinions: list[OpinionText]) -> Record:
+        found = find_quote(quote, opinions)
+        result = {
+            "quote": quote,
+            "status": found.status,
+            "passage": found.passage,
+            "page": found.page,
+            "kind": kind_label(found.kind) if found.kind else "",
+            "separate": found.kind[:3] in ("030", "035", "040"),
+            # Firestore does not store lists inside lists.
+            "diff": [{"side": side, "text": text} for side, text in found.diff or []],
+            "wrong_page": False,
+        }
+        pins = pages_in_pin(use["pin"])
+        numbered = {int(label) for opinion in opinions for _, label in opinion.pages}
+        # Star pages can come from a different reporter, so only compare when the pin is among them.
+        if found.page and pins & numbered:
+            covered = set(range(int(found.page), int(found.page_end or found.page) + 1))
+            result["wrong_page"] = not covered & pins
+        return result
+
+    # --- Does the case support the point? -------------------------------------------
+
+    def _judge(self, number: int, record: Record) -> Record:
+        model = BY_ID.get(self.check["model"])
+        try:
+            if model is None:
+                raise ModelAccessError("The model chosen for this check is no longer offered.")
+            opinions = self._opinions(record, fetch=False)
+            findings = judge(model, self._model_key(model.provider), record["name"], record["uses"], opinions)
+        except ModelAccessError:
+            raise
+        except (ModelError, CourtListenerError) as error:
+            record["tries"] += 1
+            if record["tries"] >= MAX_TRIES:
+                record["ai"], record["error"] = "failed", str(error)
+            self.store.save_authority(self.id, number, record)
+            return {"status": "running", "message": ""}
+        for position, finding in findings.items():
+            record["uses"][position]["finding"] = finding
+        record["ai"], record["tries"] = "done", 0
+        self.store.save_authority(self.id, number, record)
+        return {"status": "running", "message": ""}
+
+
+# --- What to tell the reader -----------------------------------------------------------
+
+LEVELS = ["problem", "look", "unchecked", "clear"]
+
+
+def assess(record: Record) -> Record:
+    """Add flags, an overall level and whether work remains. Used each time a report is shown."""
+    flags: list[Record] = []
+
+    def flag(level: str, text: str) -> None:
+        flags.append({"level": level, "text": text})
+
+    if record["kind"] == "statute":
+        status = record["section_status"]
+        if status == "missing":
+            flag("problem", record["section_note"])
+        elif status == "repealed":
+            flag("look", record["section_note"])
+        elif status == "unchecked":
+            flag("unchecked", record["section_note"])
+        else:
+            flag("clear", "This section exists. What it says was not compared with the brief.")
+    elif record["unverifiable"]:
+        flag("unchecked", record["unverifiable"])
+    elif record.get("found") == "not_found":
+        flag(
+            "problem",
+            "No case was found at this citation. Confirm it on Westlaw or Lexis, because "
+            "CourtListener does not have every decision.",
+        )
+    elif record.get("found") == "unknown_reporter":
+        flag("problem", "This is not a citation CourtListener recognizes. Check the reporter abbreviation.")
+    elif record.get("found") == "found":
+        _assess_case(record, flag)
+
+    if record.get("found") == "found" and record["text"] == "done" and not flags:
+        matched = sum(len(use.get("quote_results", [])) for use in record["uses"])
+        quotations = {0: "No quotations to compare.", 1: "Its quotation matches."}
+        flag("clear", f"The case exists. {quotations.get(matched, f'All {matched} quotations match.')}")
+
+    pending = "pending" in (record["lookup"], record["text"], record["ai"])
+    level = min((f["level"] for f in flags), key=LEVELS.index, default="clear")
+    return record | {
+        "flags": flags,
+        "level": "pending" if pending and level != "problem" else level,
+        "pending": pending,
+    }
+
+
+def _assess_case(record: Record, flag: Callable[[str, str], None]) -> None:
+    case = record["case"]
+    if record["name_match"] == "different":
+        flag("problem", f"This citation belongs to a different case: {case['name']} ({case['date'][:4]}).")
+        return
+    if record["name_match"] == "partial":
+        flag("look", f"The case at this citation is captioned {case['name']}. Confirm that it is the same case.")
+    if record["year"] and case["date"] and record["year"] != case["date"][:4]:
+        flag("look", f"The brief says {record['year']}, but this case is dated {case['date'][:4]}.")
+    if record["split_cites"]:
+        flag("problem", "The parallel citations lead to different cases.")
+    for cite in record["missing_cites"]:
+        flag("look", f"No case was found at the parallel citation {cite}.")
+
+    for use in record["uses"]:
+        where = use["where"]
+        for result in use.get("quote_results", []):
+            short = _shorten(result["quote"])
+            if result["status"] == "missing":
+                flag("problem", f"{where}: “{short}” was not found in the opinion.")
+            elif result["status"] == "close":
+                flag("problem", f"{where}: “{short}” does not match the opinion word for word.")
+            if result["wrong_page"]:
+                flag("look", f"{where}: “{short}” is on page {result['page']}, not {use['pin']}.")
+            if result["separate"] and not use["writing"]:
+                flag(
+                    "problem",
+                    f"{where}: “{short}” comes from a separate opinion "
+                    f"({result['kind'].lower()}), and the brief does not say so.",
+                )
+        finding = use.get("finding")
+        if finding:
+            if finding.get("passage_failed"):
+                flag(
+                    "look",
+                    f"{where}: the AI model quoted language that is not in the opinion, "
+                    "so do not rely on its view here.",
+                )
+            elif finding["verdict"] == "does_not":
+                flag("problem", f"{where}: the case may not support this point.")
+            elif finding["verdict"] == "partly":
+                flag("look", f"{where}: the case may support only part of this point.")
+            elif finding["verdict"] == "unclear":
+                flag("look", f"{where}: the AI model could not tell whether the case supports this point.")
+    if record["text"] == "unavailable":
+        flag("unchecked", "CourtListener has no text for this opinion, so nothing beyond the citation was checked.")
+    elif record["text"] == "failed":
+        flag("unchecked", f"The opinion could not be read. {record['error']}")
+    if record["ai"] == "failed":
+        flag("unchecked", f"The AI review did not finish. {record['error']}")
+
+
+def _shorten(text: str) -> str:
+    words = text.split()
+    return text if len(words) <= 9 else " ".join(words[:8]) + " …"
