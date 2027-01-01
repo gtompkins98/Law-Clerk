@@ -93,7 +93,7 @@ class Checker:
         except RateLimited as error:
             return {"status": "waiting", "until": error.until.astimezone(UTC).isoformat(), "message": str(error)}
         except (CourtListenerAccessError, ModelAccessError) as error:
-            return {"status": "paused", "message": f"{error} Update it in Settings, then resume."}
+            return {"status": "paused", "message": f"{error} Check your key in Settings, then resume."}
         return {"status": "done", "message": "", "finished": datetime.now(UTC).isoformat()}
 
     # --- Does the case exist? -------------------------------------------------------

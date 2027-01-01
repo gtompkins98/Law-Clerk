@@ -64,6 +64,10 @@ class CourtListener:
         except ValueError as error:
             raise CourtListenerError("CourtListener returned something unreadable.") from error
 
+    def test_token(self) -> None:
+        """Make one small request. CourtListener refuses a wrong token whatever is asked for."""
+        self._request("GET", "/api/rest/v4/courts/scotus/", params={"fields": "id"})
+
     def look_up(self, cites: list[str]) -> dict[str, Lookup]:
         """Look up reporter citations. A citation missing from the result was not looked up."""
         lines = cites[:LOOKUP_BATCH]

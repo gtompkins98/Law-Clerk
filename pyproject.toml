@@ -14,6 +14,7 @@ dependencies = [
     "google-cloud-storage>=3.18.2",
     "google-genai>=3.12.0",
     "httpx>=0.29.0",
+    "httpx2>=2.18.4",
     "itsdangerous>=2.2.0",
     "jinja2>=3.1.6",
     "lxml>=6.2.1",

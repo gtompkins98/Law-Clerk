@@ -248,3 +248,21 @@ def test_a_case_is_called_clear_only_when_a_model_judged_it(client, monkeypatch)
     use_model(client, monkeypatch, [Finding(place=0, verdict="supports", reason="Yes.", passage="")])
     [judged] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
     assert judged["level"] == "clear"
+
+
+def test_saving_a_key_tests_it(client, monkeypatch):
+    def save(service, key):
+        return client.put("/api/keys", json={"service": service, "key": key})
+
+    assert save("courtlistener", "good").json()["test"] == "accepted"
+    assert save("courtlistener", "bad").json()["test"] == "refused"
+    assert save("google", "fine").json()["test"] == "accepted"
+    for error, result in ((ModelAccessError("No."), "refused"), (ModelError("Down."), "unknown")):
+
+        def refuse(provider, key, error=error):
+            raise error
+
+        monkeypatch.setattr(app_module, "test_key", refuse)
+        assert save("google", "odd").json() == {"saved": True, "test": result, "message": str(error)}
+    assert save("google", "two words").status_code == 400
+    assert save("google", "").json() == {"saved": False}
