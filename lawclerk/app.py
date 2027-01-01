@@ -27,6 +27,7 @@ from .documents import DocumentError, read_document
 from .library import Library
 from .models import BY_ID, MODELS, PROVIDERS, ModelAccessError, ModelError, test_key
 from .store import CloudStore, Record, SqliteStore, Store
+from .thumbnail import first_page
 
 HERE = Path(__file__).parent
 MAX_UPLOAD = 25_000_000  # Cloud Run accepts requests of up to 32 MB
@@ -58,7 +59,7 @@ class MatterUpdate(Named):
 
 
 class Placement(BaseModel):
-    matter: str
+    matter: str  # "", "new", a matter's id, or "matter/task"
 
 
 class ModelChoice(BaseModel):
@@ -147,11 +148,15 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def owned_matter(matter_id: str, books: Books) -> Record:
         return find(books, "matters", matter_id)
 
+    def owned_task(task_id: str, books: Books) -> Record:
+        return find(books, "tasks", task_id)
+
     def owned_document(document_id: str, books: Books) -> Record:
         return find(books, "documents", document_id)
 
     OwnedClient = Annotated[Record, Depends(owned_client)]
     OwnedMatter = Annotated[Record, Depends(owned_matter)]
+    OwnedTask = Annotated[Record, Depends(owned_task)]
     OwnedDocument = Annotated[Record, Depends(owned_document)]
 
     @app.exception_handler(HTTPException)
@@ -163,6 +168,63 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def page(request: Request, name: str, **context: Any) -> HTMLResponse:
         email = "" if config.local else request.session.get("email", "")
         return templates.TemplateResponse(request, name, {"email": email, "local": config.local, **context})
+
+    # --- The menu on the left ------------------------------------------------------------
+
+    def menu(
+        books: Library, document: Record | None, client: Record | None, matter: Record | None, task: str | None
+    ) -> Record:
+        """What is chosen in each dropdown, and the documents to show under them. A task of "" is "No task yet"."""
+        clients, matters, tasks, documents = books.clients(), books.matters(), books.tasks(), books.documents()
+        in_matter = {task["id"]: task["matter"] for task in tasks}
+        for item in documents:
+            # Older documents have no task, and a task can be deleted while something is being added to it.
+            item["task"] = item.get("task", "") if in_matter.get(item.get("task", "")) == item["matter"] else ""
+        if document:
+            task = next((d["task"] for d in documents if d["id"] == document["id"]), "")
+            matter = next((m for m in matters if m["id"] == document["matter"]), None)
+        mine = [d for d in documents if matter and d["matter"] == matter["id"]]
+        tasks_in = {m["id"]: [t for t in tasks if t["matter"] == m["id"]] for m in matters}
+        choices = tasks_in.get(matter["id"], []) if matter else []
+        if task is None or (task and in_matter.get(task) != (matter or {}).get("id")):
+            task = mine[0]["task"] if mine else choices[0]["id"] if choices else ""
+        unfiled = [d for d in documents if not d["matter"]]
+        counts: dict[str, int] = {}
+        for item in mine:
+            counts[item["task"]] = counts.get(item["task"], 0) + 1
+        return {
+            "clients": clients,
+            "matters": matters,
+            "tasks": choices,
+            "client": next((c for c in clients if c["id"] == matter["client"]), None) if matter else client,
+            "matter": matter,
+            "task": next((t for t in choices if t["id"] == task), None),
+            "counts": counts,
+            "documents": [d for d in mine if d["task"] == task],
+            "unfiled": unfiled,
+            "document": document,
+            "tasks_in": tasks_in,
+            "places": [(c, [m for m in matters if m["client"] == c["id"]]) for c in clients],
+        }
+
+    def shell(
+        request: Request,
+        name: str,
+        books: Library,
+        document: Record | None = None,
+        client: Record | None = None,
+        matter: Record | None = None,
+        task: str | None = None,
+        show_unfiled: bool = False,
+        **context: Any,
+    ) -> HTMLResponse:
+        """A page with the menu beside it."""
+        chosen = menu(books, document, client, matter, task)
+        chosen["show_unfiled"] = show_unfiled or bool(document and not document["matter"])
+        given = {"document": document, "client": chosen["client"], "matter": chosen["matter"], "task": chosen["task"]}
+        return page(
+            request, name, menu=chosen, places=chosen["places"], tasks_in=chosen["tasks_in"], **given, **context
+        )
 
     @app.get("/sign-in")
     def sign_in(request: Request) -> Response:
@@ -212,9 +274,9 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return key
 
     @app.get("/settings")
-    def settings(request: Request, user: User) -> Response:
+    def settings(request: Request, user: User, books: Books) -> Response:
         saved = store.get_user(user).get("keys", {})
-        return page(request, "settings.html", saved=set(saved))
+        return shell(request, "settings.html", books, saved=set(saved))
 
     @app.put("/api/keys")
     def save_key(body: KeyUpdate, user: User) -> dict[str, Any]:
@@ -278,10 +340,25 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             "chosen": profile.get("model", ""),
         }
 
-    def places(books: Library) -> list[tuple[Record, list[Record]]]:
-        """Every client with its matters, for a list to choose from."""
-        matters = books.matters()
-        return [(client, [m for m in matters if m["client"] == client["id"]]) for client in books.clients()]
+    def placed(books: Library, place: str) -> tuple[str, str]:
+        """The matter and task that a place names. See Placement."""
+        matter, _, task = place.partition("/")
+        if matter == "new":
+            return books.add_matter(books.add_client()["id"])["id"], ""
+        if matter:
+            find(books, "matters", matter)
+        if task and find(books, "tasks", task)["matter"] != matter:
+            raise HTTPException(400, "That task is in a different matter.")
+        return matter, task
+
+    def keep(books: Library, place: str, file: UploadFile) -> Record:
+        filename, data = read_upload(file)
+        try:
+            read_document(filename, data)
+        except DocumentError as error:
+            raise HTTPException(422, str(error)) from error
+        matter, task = placed(books, place)
+        return {"id": books.add_document(matter, filename, data, task)["id"]}
 
     def usable_model(user: str, model: str) -> None:
         if model not in BY_ID:
@@ -330,7 +407,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     @app.get("/check")
     def check_page(request: Request, user: User, books: Books, matter: str = "") -> Response:
-        return page(request, "new_check.html", places=places(books), place=matter, **choices(user))
+        return shell(request, "new_check.html", books, place=matter, **choices(user))
 
     @app.post("/api/checks")
     def create_check(
@@ -340,9 +417,10 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         model: Annotated[str, Form()] = "",
         matter: Annotated[str, Form()] = "",
     ) -> Record:
-        """Save a brief and start checking it. The matter is an id, "new", or empty for unfiled."""
-        if matter not in ("", "new"):
-            find(books, "matters", matter)
+        """Save a brief and start checking it. For what the matter can be, see Placement."""
+        place = matter
+        if place != "new":
+            matter, _ = placed(books, place)
         allowed = matter == "new" or books.ai_allowed(matter)
         if model:
             usable_model(user, model)
@@ -350,9 +428,8 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
                 allow_ai(books, matter)
         filename, data = read_upload(file)
         found = citations_in(filename, data)  # before anything is saved, in case the file is no use
-        if matter == "new":
-            matter = books.add_matter(books.add_client()["id"])["id"]
-        document = books.add_document(matter, filename, data)
+        matter, task = placed(books, place)
+        document = books.add_document(matter, filename, data, task)
         check_id = begin(user, document, found, model)
         if allowed:
             store.save_user(user, {"model": model})
@@ -373,14 +450,14 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def show_check(request: Request, check: Owned, books: Books) -> Response:
         model = BY_ID.get(check["model"])
         document = books.get("documents", check.get("document") or "-")
-        return page(
+        return shell(
             request,
             "check.html",
+            books,
             check=check,
             model=model.label if model else "",
             outdated=outdated(check),
             document=document,
-            **above(books, document),
         )
 
     @app.get("/api/checks/{check_id}")
@@ -428,11 +505,6 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             raise HTTPException(404, "The file for this document is missing. Upload it again.")
         return data
 
-    def above(books: Library, document: Record | None) -> Record:
-        """The matter and client a document is in, for the line at the top of a page."""
-        matter = books.get("matters", document["matter"]) if document and document["matter"] else None
-        return {"matter": matter, "client": books.get("clients", matter["client"]) if matter else None}
-
     @app.get("/")
     def home(request: Request, user: User, books: Books) -> Response:
         documents = books.documents()
@@ -440,10 +512,10 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         for document in documents:
             counts[document["matter"]] = counts.get(document["matter"], 0) + 1
         unfiled = [document for document in documents if not document["matter"]]
-        return page(
+        return shell(
             request,
             "home.html",
-            places=places(books),
+            books,
             counts=counts,
             areas=AREAS,
             unfiled=unfiled,
@@ -463,7 +535,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def show_client(request: Request, client: OwnedClient, books: Books) -> Response:
         matters = books.matters(client["id"])
         counts = {matter["id"]: len(books.documents(matter["id"])) for matter in matters}
-        return page(request, "client.html", client=client, matters=matters, counts=counts, areas=AREAS)
+        return shell(request, "client.html", books, client=client, matters=matters, counts=counts, areas=AREAS)
 
     @app.put("/api/clients/{client_id}")
     def rename_client(body: Named, client: OwnedClient, books: Books) -> dict[str, bool]:
@@ -480,15 +552,19 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return {"matter": books.add_matter(client["id"], body.name)["id"]}
 
     @app.get("/matters/{matter_id}")
-    def show_matter(request: Request, matter: OwnedMatter, user: User, books: Books) -> Response:
+    def show_matter(
+        request: Request, matter: OwnedMatter, user: User, books: Books, task: str | None = None
+    ) -> Response:
         documents = books.documents(matter["id"])
-        return page(
+        return shell(
             request,
             "matter.html",
+            books,
             matter=matter,
-            client=books.get("clients", matter["client"]),
+            task="" if task == "none" else task,
             clients=books.clients(),
             documents=documents,
+            task_names={t["id"]: t["name"] for t in books.tasks(matter["id"])},
             latest=latest_checks(user, documents),
             areas=AREAS,
             unfilled=books.unfilled(matter),
@@ -507,13 +583,78 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return {"ok": True}
 
     @app.post("/api/matters/{matter_id}/documents")
-    def add_document(matter: OwnedMatter, books: Books, file: Annotated[UploadFile, File()]) -> Record:
-        filename, data = read_upload(file)
-        try:
-            read_document(filename, data)
-        except DocumentError as error:
-            raise HTTPException(422, str(error)) from error
-        return {"id": books.add_document(matter["id"], filename, data)["id"]}
+    def add_document(
+        matter: OwnedMatter, books: Books, file: Annotated[UploadFile, File()], task: Annotated[str, Form()] = ""
+    ) -> Record:
+        return keep(books, f"{matter['id']}/{task}", file)
+
+    @app.post("/api/documents")
+    def add_document_anywhere(
+        books: Books, file: Annotated[UploadFile, File()], place: Annotated[str, Form()] = ""
+    ) -> Record:
+        return keep(books, place, file)
+
+    # --- Tasks --------------------------------------------------------------------------
+
+    @app.post("/api/matters/{matter_id}/tasks")
+    def add_task(body: Named, matter: OwnedMatter, books: Books) -> Record:
+        return {"task": books.add_task(matter["id"], body.name)["id"]}
+
+    @app.get("/tasks/{task_id}")
+    def show_task(request: Request, task: OwnedTask, user: User, books: Books) -> Response:
+        documents = [d for d in books.documents(task["matter"]) if d.get("task") == task["id"]]
+        return shell(
+            request,
+            "task.html",
+            books,
+            matter=find(books, "matters", task["matter"]),
+            task=task["id"],
+            documents=documents,
+            latest=latest_checks(user, documents),
+        )
+
+    @app.put("/api/tasks/{task_id}")
+    def rename_task(body: Named, task: OwnedTask, books: Books) -> dict[str, bool]:
+        books.rename_task(task, body.name)
+        return {"ok": True}
+
+    @app.delete("/api/tasks/{task_id}")
+    def delete_task(task: OwnedTask, books: Books) -> dict[str, bool]:
+        books.delete_task(task)
+        return {"ok": True}
+
+    # --- Choosing from the menu ----------------------------------------------------------
+
+    # Each opens the newest document in what was chosen, or its own page when it has none.
+
+    @app.get("/open/clients/{client_id}")
+    def open_client(client: OwnedClient, books: Books) -> Response:
+        matters = [matter["id"] for matter in books.matters(client["id"])]
+        newest = next((d for d in books.documents() if d["matter"] in matters), None)
+        if newest:
+            return RedirectResponse(f"/documents/{newest['id']}", 303)
+        return RedirectResponse(f"/matters/{matters[0]}" if matters else f"/clients/{client['id']}", 303)
+
+    @app.get("/open/matters/{matter_id}")
+    def open_matter(matter: OwnedMatter, books: Books, task: str = "") -> Response:
+        """With task=none, only the documents that have no task."""
+        known = {t["id"] for t in books.tasks(matter["id"])}
+        documents = [d for d in books.documents(matter["id"]) if task != "none" or d.get("task") not in known]
+        if documents:
+            return RedirectResponse(f"/documents/{documents[0]['id']}", 303)
+        return RedirectResponse(f"/matters/{matter['id']}{'?task=none' if task == 'none' else ''}", 303)
+
+    @app.get("/open/tasks/{task_id}")
+    def open_task(task: OwnedTask, books: Books) -> Response:
+        newest = next((d for d in books.documents(task["matter"]) if d.get("task") == task["id"]), None)
+        return RedirectResponse(f"/documents/{newest['id']}" if newest else f"/tasks/{task['id']}", 303)
+
+    @app.get("/unfiled")
+    def open_unfiled(request: Request, books: Books) -> Response:
+        newest = next((d for d in books.documents() if not d["matter"]), None)
+        if newest:
+            return RedirectResponse(f"/documents/{newest['id']}", 303)
+        return shell(request, "unfiled.html", books, show_unfiled=True)
 
     @app.post("/api/matters/{matter_id}/fill")
     def fill_matter(body: FillRequest, matter: OwnedMatter, user: User, books: Books) -> Record:
@@ -538,15 +679,15 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     @app.get("/documents/{document_id}")
     def show_document(request: Request, document: OwnedDocument, user: User, books: Books) -> Response:
-        return page(
+        matter = books.get("matters", document["matter"]) if document["matter"] else None
+        return shell(
             request,
             "document.html",
+            books,
             document=document,
             checks=listed(books.checks(document["id"])),
-            places=places(books),
-            place=document["matter"],
             ai=books.ai_allowed(document["matter"]),
-            **above(books, document),
+            unfilled=bool(matter and matter["ai"] and books.unfilled(matter)),
             **choices(user),
         )
 
@@ -556,14 +697,24 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         header = f"attachment; filename*=utf-8''{quote(document['title'], safe='')}"
         return Response(contents(document), 200, {"Content-Disposition": header}, "application/octet-stream")
 
+    @app.get("/documents/{document_id}/thumbnail")
+    def thumbnail(document: OwnedDocument, books: Books) -> Response:
+        """A picture of the first page, made the first time it is asked for. An empty file means none could be made."""
+        name = f"{document['id']}.png"
+        picture = store.get_file(name)
+        if picture is None:
+            picture = first_page(document["title"], contents(document))
+            store.save_file(name, picture)
+            if books.get("documents", document["id"]) is None:  # deleted in the meantime
+                store.delete_file(name)
+        if not picture:
+            return RedirectResponse("/static/page.svg", 303)
+        return Response(picture, media_type="image/png")
+
     @app.put("/api/documents/{document_id}")
     def move_document(body: Placement, document: OwnedDocument, books: Books) -> Record:
-        matter = body.matter
-        if matter == "new":
-            matter = books.add_matter(books.add_client()["id"])["id"]
-        elif matter:
-            find(books, "matters", matter)
-        store.update_item("documents", document["id"], {"matter": matter})
+        matter, task = placed(books, body.matter)
+        store.update_item("documents", document["id"], {"matter": matter, "task": task})
         return {"matter": matter}
 
     @app.delete("/api/documents/{document_id}")

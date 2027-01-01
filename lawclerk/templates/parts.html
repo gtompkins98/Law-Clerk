@@ -1,5 +1,5 @@
-{% macro trail(client, matter, document=none) %}
-<p class="trail"><a href="/">Clients</a>{% if matter %}{% if client %} › <a href="/clients/{{ client.id }}">{{ client.name }}</a>{% endif %} › <a href="/matters/{{ matter.id }}">{{ matter.name }}</a>{% elif document %} › Unfiled{% endif %}{% if document %} › <a href="/documents/{{ document.id }}">{{ document.title }}</a>{% endif %}</p>
+{% macro trail(client, matter, document=none, task=none) %}
+<p class="trail"><a href="/">Clients</a>{% if matter %}{% if client %} › <a href="/clients/{{ client.id }}">{{ client.name }}</a>{% endif %} › <a href="/matters/{{ matter.id }}">{{ matter.name }}</a>{% if task %} › <a href="/tasks/{{ task.id }}">{{ task.name }}</a>{% endif %}{% elif document %} › Unfiled{% endif %}{% if document %} › <a href="/documents/{{ document.id }}">{{ document.title }}</a>{% endif %}</p>
 {% endmacro %}
 
 {% macro model_options(empty, models, providers, saved, chosen) %}
@@ -13,13 +13,16 @@
 {% endfor %}
 {% endmacro %}
 
-{% macro place_options(places, place) %}
+{% macro place_options(places, tasks_in, place) %}
 <option value="">Unfiled</option>
 <option value="new" {% if place == "new" %}selected{% endif %}>New client and matter</option>
 {% for client, matters in places if matters %}
 <optgroup label="{{ client.name }}">
   {% for matter in matters %}
   <option value="{{ matter.id }}" {% if matter.id == place %}selected{% endif %} {% if not matter.ai %}data-no-ai{% endif %}>{{ matter.name }}{% if not matter.ai %} (no AI){% endif %}</option>
+  {% for task in tasks_in[matter.id] %}
+  <option value="{{ matter.id }}/{{ task.id }}" {% if matter.id ~ "/" ~ task.id == place %}selected{% endif %} {% if not matter.ai %}data-no-ai{% endif %}>{{ matter.name }} › {{ task.name }}{% if not matter.ai %} (no AI){% endif %}</option>
+  {% endfor %}
   {% endfor %}
 </optgroup>
 {% endfor %}
@@ -41,12 +44,12 @@
 </ul>
 {% endmacro %}
 
-{% macro document_list(documents, latest) %}
+{% macro document_list(documents, latest, tasks={}) %}
 <ul class="checks">
   {% for document in documents %}
   <li>
     <a href="/documents/{{ document.id }}">{{ document.title }}</a>
-    <span class="meta">Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>{% if document.id in latest %}{% set check = latest[document.id] %}. <a href="/checks/{{ check.id }}">{{ "Latest report" if check.status == "done" else "Unfinished report" }}</a>{% if check.outdated %} (<strong>Out of date</strong>){% endif %}{% endif %}</span>
+    <span class="meta">{% if document.task in tasks %}{{ tasks[document.task] }}. {% endif %}Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>{% if document.id in latest %}{% set check = latest[document.id] %}. <a href="/checks/{{ check.id }}">{{ "Latest report" if check.status == "done" else "Unfinished report" }}</a>{% if check.outdated %} (<strong>Out of date</strong>){% endif %}{% endif %}</span>
     {{ delete("/api/documents/" ~ document.id, "Delete", "Delete it and its reports for good?") }}
   </li>
   {% endfor %}

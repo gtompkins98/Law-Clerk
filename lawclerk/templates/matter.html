@@ -13,11 +13,12 @@
 <p class="error" id="error" role="alert" hidden></p>
 
 <h2>Documents</h2>
-{% if documents %}{{ parts.document_list(documents, latest) }}{% else %}<p>No documents yet.</p>{% endif %}
+{% if documents %}{{ parts.document_list(documents, latest, task_names) }}{% else %}<p>No documents yet.</p>{% endif %}
 <form id="add-document" class="panel" data-matter="{{ matter.id }}">
   <label for="file">Add a document</label>
   <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
-  <p class="hint">Word, PDF or plain text, up to 25 MB. Law Clerk keeps the file until you delete it.</p>
+  {% if task %}<input type="hidden" name="task" value="{{ task.id }}">{% endif %}
+  <p class="hint">{% if task %}It goes under {{ task.name }}. {% endif %}Word, PDF or plain text, up to 25 MB. Law Clerk keeps the file until you delete it.</p>
   {% if unfilled and matter.ai %}
   <label for="fill">Fill in blank details with</label>
   <select id="fill">{{ parts.model_options("No AI: I will type them", models, providers, saved, chosen) }}</select>
@@ -69,4 +70,4 @@
 </form>
 <p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(documents | length, "document") | trim) ~ " for good?", ("/clients/" ~ client.id) if client else "/") }}</p>
 {% endblock %}
-{% block scripts %}<script src="/static/pick.js"></script><script src="/static/files.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script>{% endblock %}

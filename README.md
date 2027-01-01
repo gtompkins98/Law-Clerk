@@ -1,12 +1,16 @@
 # Law Clerk
 
-A web app for trademark and patent litigation in the federal courts. It keeps documents by client and
-matter, and checks the citations in a brief.
+A web app for trademark and patent litigation in the federal courts. It keeps documents by client, matter
+and task, and checks the citations in a brief.
 
 ## Clients, matters and documents
 
-Each client has matters, and each matter has documents with their citation reports. A document can also stay
-unfiled.
+Each client has matters, each matter has tasks such as a motion, and each task has documents with their
+citation reports. The menu on the left chooses among them and shows the first page of each document. A document
+can also be in a matter with no task, or stay unfiled.
+
+The picture of a PDF is its real first page. Word and text files have no fixed pages, so theirs is laid out
+from the document's own words and is only close.
 
 A new client or matter can start with a stand-in name. When you add a document, an AI model you choose can
 fill in the client, matter name, court, case number and kind of case. It fills in only blanks and stand-in
@@ -15,7 +19,8 @@ the matter moves to that client.
 
 A matter set to "No AI" is never sent to an AI company, for filling in details or for checking citations.
 
-Deleting a client or matter deletes everything in it. There is no undo.
+Deleting a client or matter deletes everything in it. Deleting a task keeps its documents in the matter. There
+is no undo.
 
 ## What the citation check does
 
