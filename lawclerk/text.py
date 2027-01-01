@@ -119,13 +119,13 @@ def name_before(text: str, end: int, floor: int = 0) -> tuple[int, str] | None:
         name = window[start:stop]
     else:
         return None
-    last = re.sub(r",?\s+(?:No|Nos|Case No|Civ(?:il)? (?:A|Action) No)s?\.\s.*$", "", last)
+    last = re.sub(r",?\s+(?:No|Nos|Case No|Civ(?:il|\.)?\s*(?:A|Action)\.?\s*No)s?\.\s.*$", "", last)
     if re.search(r"[;()“”\"]", last) or len(last) > 180 or not last[:1].strip():
         return None
     # A name that runs over the end of a sentence is two different things.
     if any(0 < s < len(last) for s in sentence_starts(last, [])):
         return None
-    name = re.sub(r",?\s+(?:No|Nos|Case No|Civ(?:il)? (?:A|Action) No)s?\.\s.*$", "", name)
+    name = re.sub(r",?\s+(?:No|Nos|Case No|Civ(?:il|\.)?\s*(?:A|Action)\.?\s*No)s?\.\s.*$", "", name)
     return floor + start, name.strip(" ,")
 
 

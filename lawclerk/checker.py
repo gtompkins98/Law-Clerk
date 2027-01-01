@@ -27,7 +27,7 @@ from .support import judge, kind_label, too_long
 
 # Raise this when a change would give a finished report different results, such as a new prompt or a
 # new way of reading citations. Reports made under a lower number are marked as out of date.
-RULES = 1
+RULES = 2
 MAX_TRIES = 3
 LEASE_SECONDS = 700
 
@@ -47,6 +47,35 @@ def new_records(extraction: Extraction) -> list[Record]:
         }
         records.append(record)
     return records
+
+
+# The same volume and page in another series of the reporter is the likeliest slip.
+SERIES = [
+    ["F.", "F.2d", "F.3d", "F.4th"],
+    ["F. Supp.", "F. Supp. 2d", "F. Supp. 3d"],
+    ["S.W.", "S.W.2d", "S.W.3d"],
+    ["P.", "P.2d", "P.3d"],
+    ["So.", "So. 2d", "So. 3d"],
+    ["A.", "A.2d", "A.3d"],
+    ["N.E.", "N.E.2d", "N.E.3d"],
+    ["N.W.", "N.W.2d"],
+    ["S.E.", "S.E.2d"],
+]
+
+
+def other_series(cite: str) -> list[str]:
+    """214 F.2d 770 gives 214 F. 770, 214 F.3d 770 and 214 F.4th 770."""
+    parts = re.fullmatch(r"(\d+) (.+) (\d+)", cite)
+    if not parts:
+        return []
+
+    def plain(reporter: str) -> str:
+        return re.sub(r"[\s.]", "", reporter).lower()
+
+    for family in SERIES:
+        if plain(parts[2]) in map(plain, family):
+            return [f"{parts[1]} {name} {parts[3]}" for name in family if plain(name) != plain(parts[2])]
+    return []
 
 
 def _slug(cite: str) -> str:
@@ -107,7 +136,7 @@ class Checker:
         for record in records:
             if record["lookup"] != "pending":
                 continue
-            for cite in record["cites"]:
+            for cite in record.get("others") or record["cites"]:
                 cached = self.store.cache_get(f"citations/{_slug(cite)}")
                 if cached:
                     known[cite] = cached
@@ -132,8 +161,13 @@ class Checker:
                     # Sent but not recognized as a citation at all.
                     known[cite] = {"status": 400, "clusters": []}
         for number, record in enumerate(records):
-            if record["lookup"] == "pending" and all(cite in known for cite in record["cites"]):
-                self._settle(record, [known[cite] for cite in record["cites"]])
+            cites = record.get("others") or record["cites"]
+            if record["lookup"] == "pending" and all(cite in known for cite in cites):
+                if record.get("others"):
+                    self._settle_other(record, dict(zip(cites, [known[cite] for cite in cites], strict=True)))
+                else:
+                    self._settle(record, [known[cite] for cite in cites])
+                    self._try_others(record)
                 self.store.save_authority(self.id, number, record)
         return {"status": "running", "message": "", "failures": 0}
 
@@ -162,6 +196,27 @@ class Checker:
             # Comparing quotations with some other case would only mislead.
             record["text"] = "skipped" if match == "different" else "unavailable"
             record["ai"] = "skipped"
+
+    def _try_others(self, record: Record) -> None:
+        """When a citation leads nowhere, or to some other case, look in the reporter's other series."""
+        astray = record["found"] == "not_found" or record.get("name_match") == "different"
+        others = other_series(record["cites"][0]) if len(record["cites"]) == 1 and " v. " in record["name"] else []
+        if astray and others:
+            record["others"], record["lookup"] = others, "pending"
+
+    def _settle_other(self, record: Record, lookups: dict[str, Record]) -> None:
+        record["lookup"] = "done"
+        record["others"] = []
+        for cite, lookup in lookups.items():
+            for case in lookup["clusters"]:
+                same_year = not record["year"] or case["date"][:4] == record["year"]
+                if same_year and compare_names(record["name"], case["name"], case.get("full_name", "")) == "same":
+                    record["corrected"] = {"cite": cite, "instead": record["case"]}
+                    record |= {"found": "found", "name_match": "same", "case": case}
+                    record |= {"missing_cites": [], "split_cites": False}
+                    record["text"] = "pending" if case["opinions"] else "unavailable"
+                    record["ai"] = "pending" if case["opinions"] else "skipped"
+                    return
 
     # --- Do the quotations match? ---------------------------------------------------
 
@@ -352,6 +407,11 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
     if record["name_match"] == "different":
         flag("problem", f"This citation belongs to a different case: {case['name']} ({case['date'][:4]}).")
         return
+    if record.get("corrected"):
+        wrong = record["corrected"]["instead"]
+        leads = f"leads to {wrong['name'].rstrip('.')} ({wrong['date'][:4]})" if wrong else "leads to no case"
+        text = f"{record['cites'][0]} {leads}. The case the brief names is at {record['corrected']['cite']}, "
+        flag("problem", text + "and the rest of this entry is about that case.")
     spelling = misspelled(record["name"], case["name"], case.get("full_name", ""))
     if spelling:
         flag("look", f"The brief spells a party “{spelling[0]}”, but CourtListener has “{spelling[1]}”.")
@@ -393,6 +453,8 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
             ):
                 if found:
                     flag(*found, number, "support")
+            if finding.get("beyond"):
+                flag("look", f"The case may not support “{finding['beyond']}”.", number, "support")
             if finding.get("signal"):
                 flag("look", f"Another signal may fit better here: {finding['signal'].rstrip(',')}", number, "support")
     if record["text"] == "unavailable":

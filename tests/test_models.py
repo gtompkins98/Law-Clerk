@@ -19,6 +19,7 @@ ANSWER = {
             "verdict": "supports",
             "reason": "Yes.",
             "parenthetical": "none",
+            "unsupported_part": "",
             "parenthetical_reason": "",
             "better_signal": "keep",
             "signal_reason": "",

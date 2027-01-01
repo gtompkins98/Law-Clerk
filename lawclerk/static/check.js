@@ -116,6 +116,7 @@ function drawSource({ authority, use, flags, kinds, level }) {
   };
   return el("div", { class: "source" },
     el("div", { class: "top" }, el("p", { class: "name" }, name), (authority.pending || !kinds.length) && tag(authority.pending ? "pending" : level)),
+    use.signal != null && authority.kind === "case" && el("p", { class: "meta" }, use.signal ? `Signal in the brief: ${use.signal}` : "No signal in the brief"),
     ...kinds.map(section),
     url && el("p", { class: "meta" }, el("a", { href: url, target: "_blank", rel: "noopener" },
       authority.name_match === "different" ? `Open ${authority.case.name}` : "Read the opinion")),
@@ -142,9 +143,10 @@ function drawPassage(authority, use) {
         el("strong", {}, `${VERDICTS[how][finding.verdict] || "Unclear"}. `), finding.reason),
       PARENTHETICALS[finding.parenthetical] && el("p", { class: "result" },
         el("strong", {}, `${PARENTHETICALS[finding.parenthetical]}. `), finding.parenthetical_reason || ""),
+      finding.beyond && el("p", { class: "result" }, el("strong", {}, "Not supported by this case: "), `“${finding.beyond}”`),
       finding.signal && el("p", { class: "result" },
         el("strong", {}, finding.signal === "no signal" ? "Consider dropping the signal. " : `Consider the signal “${finding.signal}” here. `),
-        use.signal ? `The brief uses “${use.signal}”. ` : "The brief uses none. ", finding.signal_reason || ""),
+        finding.signal_reason || ""),
     ];
     if (finding.passage) {
       return [el("p", { class: "label" }, `${passageLabel(how, finding.verdict)}${finding.page ? pageOf(finding.page) : ", page not marked in this copy"}${kind}`),
@@ -262,7 +264,7 @@ function draw() {
     ...section("Short citations to sort out", "These could not be matched to a full citation.", report.unresolved,
       (item) => `${item.where}: “${item.text}” ${item.reason}`),
     ...section("Quotations not tied to a case", "These were not checked. They may come from the record, or their citation may be missing.",
-      report.loose_quotes, (item) => `${item.where}: “${item.text}”${item.after ? ` It is followed by: ${item.after}` : ""}`),
+      report.loose_quotes, (item) => `${item.where}: “${item.text}”${item.before ? ` It comes after: ${item.before}` : ""}${item.after ? ` It is followed by: ${item.after}` : ""}`),
   );
 }
 

@@ -54,14 +54,19 @@ REPORTERS = {
     for name in [
         *["U.S.", "S. Ct.", "L. Ed.", "L. Ed. 2d", "F.", "F.2d", "F.3d", "F.4th", "F. Supp.", "F. Supp. 2d"],
         *["F. Supp. 3d", "F. App'x", "F.R.D.", "B.R.", "S.W.2d", "S.W.3d", "N.E.2d", "N.E.3d", "N.W.2d", "P.2d"],
-        *["P.3d", "A.2d", "A.3d", "So. 2d", "So. 3d", "S.E.2d", "N.Y.S.2d", "Cal. Rptr. 2d", "Cal. Rptr. 3d"],
+        *["P.3d", "A.2d", "A.3d", "So. 2d", "So. 3d", "S.E.2d", "N.Y.S.2d", "Cal. Rptr. 2d", "Cal. Rptr. 3d", "WL"],
     ]
 }
 LOOSE_CITE = re.compile(
-    r"(?<![\w.])(\d{1,4})\s+([A-Z][A-Za-z.'\s]{0,14}?(?:\d(?:d|nd|rd|th))?[.,]{0,2})\s+(\d{1,5})(?!\w)"
+    r"(?<![\w.])(\d{1,4})\s+([A-Z][A-Za-z.'\s]{0,14}?(?:\d(?:d|nd|rd|th))?[.,]{0,2})\s+(\d{1,7})(?!\w)"
 )
 COURT_YEAR = re.compile(
-    r"\((?P<court>[A-Z\d][\w.,'& ]{0,45}?[\s,]+)?(?:[A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+)?(?:1[789]|20)\d{2}\)"
+    r"\((?P<court>[A-Z\d][\w.,'& ]{0,45}?[\s,.]+)?(?:[A-Z][a-z]{2,8}\.?\s*\d{1,2},\s*)?(?:1[789]|20)\d{2}\)"
+)
+ALL_NAME = re.compile(r"(?:(?:[A-Z&][\w.,'&-]*|of|the|and)\s*)+")
+CITE_LIKE = re.compile(
+    r",\s+(?:(?:Civ|Case|Cause|C\.A|Nos?\b)[^(;]{0,20}?\d[\w:.-]*(?:,\s+(?:slip op|\d{4}\s+[A-Z])[^(;]*)?"
+    r"|\d{1,4}\s+[A-Z][\w.' ]{0,25}?\s+\d{1,7}(?:,\s*\*?[\d-]+)*|slip op[^(;]*)"
 )
 SECONDARY = re.compile(r"§|\bed\.|Restatement|Treatise|Am\. Jur|C\.J\.S|\bsupp\.\s", re.I)
 UNREAD = "The app could not read this citation, so nothing about it was checked. Check it by hand."
@@ -175,6 +180,8 @@ def _find(text: str) -> list[CitationBase]:
         letters = re.sub(r"^fed(?=\d|supp|appx)", "f", letters.replace("2nd", "2d").replace("3rd", "3d"))
         if letters in REPORTERS:
             cite = f"{match.group(1)} {REPORTERS[letters]} {match.group(3)}"
+            if len(cite) > len(match.group()):
+                cite = f"{match.group(1)} {REPORTERS[letters].replace(' ', '')} {match.group(3)}"
             # Pad in front, so that every offset after the citation still lines up.
             if len(cite) <= len(match.group()):
                 repaired = repaired[: match.start()] + cite.rjust(len(match.group())) + repaired[match.end() :]
@@ -543,11 +550,12 @@ def _unread(
         if versus:
             # "Foo Corp. v. Bar LLC, No. 3:08-CV-1234, slip op. at 4": the name ends where the numbers begin.
             stop = re.compile(r",\s+(?=\d|Nos?\.|Case\s|Civ|C\.A|Cause|slip|_|-)").search(window, versus[-1].end())
-            if not stop:
+            if not stop and not (dated.group("court") and ALL_NAME.fullmatch(window[versus[-1].end() :])):
                 continue
-            read = name_before(text, floor + stop.start(), floor)
+            read = name_before(text, floor + stop.start() if stop else end, floor)
             start = read[0] if read else floor + begin
-            item = _by_hand("case", read[1] if read else "", text[floor + stop.end() : end], UNREAD, authorities, index)
+            cite = text[floor + stop.end() : end] if stop else dated.group()
+            item = _by_hand("case", read[1] if read else "", cite, UNREAD, authorities, index)
         elif SECONDARY.search(window[begin:] + dated.group()):
             lead = re.match(r"(?:(?:See|also|e\.g\.,?|accord|cf\.|citing|quoting|in|[,;.)])\s*)*", window[begin:], re.I)
             start = floor + begin + (lead.end() if lead else 0)
@@ -566,6 +574,23 @@ def _unread(
             continue
         spans.append((start, end, item))
         covered.append((start, _read_tail(text, end).end))
+
+    # Last, any "X v. Y" followed by something like a citation that still belongs to nothing.
+    for named in VERSUS.finditer(text):
+        at = named.start()
+        if stream.in_table(at) or any(a <= at < b for a, b in covered):
+            continue
+        stop = re.compile(r"[(;\n“”\"]").search(text, named.end(), named.end() + 250)
+        limit = stop.start() if stop else min(len(text), named.end() + 250)
+        if any(named.end() <= a <= limit for a, _ in covered):
+            continue  # the name of a citation that was read
+        cited = CITE_LIKE.search(text, named.end(), limit)
+        read = name_before(text, cited.start()) if cited else None
+        if cited and read:
+            end = cited.start() + len(cited.group().rstrip(" ,."))
+            item = _by_hand("case", read[1], text[cited.start() : end].strip(" ,"), UNREAD, authorities, index)
+            spans.append((read[0], end, item))
+            covered.append((read[0], _read_tail(text, end).end))
     return spans
 
 
@@ -715,6 +740,10 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         item = {
             "where": stream.label_at(quote.start),
             "text": _clean(quote.text)[:400],
+            # What stands before it matters only when the quotation opens a parenthetical.
+            "before": " ".join(original[max(0, quote.start - 120) : quote.start - 1].split("\n")[-1].split())
+            if original[max(0, quote.start - 1) : quote.start] == "("
+            else "",
             "after": " ".join(after.split()) + ("…" if len(after) == 160 else ""),
         }
         if not any(item["text"] == other["text"] and item["where"] == other["where"] for other in result.loose_quotes):

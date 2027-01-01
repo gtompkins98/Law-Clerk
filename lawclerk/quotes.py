@@ -345,6 +345,9 @@ def word_diff(quote: str, source: str) -> list[tuple[str, str]]:
             result[-1] = (side, f"{result[-1][1]} {' '.join(words)}")
         elif words:
             result.append((side, " ".join(words)))
+        if words:
+            # A dash typed as "--" was split from the word after it only to compare them.
+            result[-1] = (side, result[-1][1].replace("-- ", "--"))
 
     matcher = SequenceMatcher(None, [key(w) for w in left], [key(w) for w in right], autojunk=False)
     for operation, a, b, c, d in matcher.get_opcodes():
