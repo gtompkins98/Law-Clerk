@@ -102,6 +102,9 @@ exists gcloud storage buckets describe "gs://$BUCKET" ||
   retry gcloud storage buckets create "gs://$BUCKET" --location="$REGION" \
     --uniform-bucket-level-access --public-access-prevention
 
+# Without this, Google keeps a deleted file for another week. Deleting a client's document should delete it.
+retry gcloud storage buckets update "gs://$BUCKET" --clear-soft-delete
+
 exists gcloud iam service-accounts describe "$RUNNER" || retry gcloud iam service-accounts create law-clerk
 exists gcloud iam service-accounts describe "$BUILDER" || retry gcloud iam service-accounts create law-clerk-build
 retry gcloud projects add-iam-policy-binding "$PROJECT" --condition=None \

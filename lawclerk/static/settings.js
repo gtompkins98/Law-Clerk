@@ -13,7 +13,7 @@ for (const form of document.querySelectorAll(".key")) {
       if (!saved) status.textContent = "Removed.";
       else if (test === "refused") status.textContent = `Saved, but it does not work yet. ${message}`;
       else if (test === "unknown") status.textContent = `Saved, but it could not be tested. ${message}`;
-      else status.replaceChildren("Saved, and the key was accepted. ", el("a", { href: "/" }, "Check a brief"));
+      else status.replaceChildren("Saved, and the key was accepted. ", el("a", { href: "/check" }, "Check a brief"));
     } catch (error) {
       status.textContent = error.message;
     }

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}Check citations · Law Clerk{% endblock %}
+{% block main %}
+<h1>Check citations</h1>
+{% if "courtlistener" not in saved %}
+<p class="notice">To look up cases, first <a href="/settings">add your CourtListener token in Settings</a>.</p>
+{% endif %}
+<form id="new-check" class="panel">
+  <label for="file">Brief</label>
+  <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
+  <p class="hint">Word, PDF or plain text, up to 25 MB. Law Clerk keeps the file until you delete it. To check one that is already here, open it from <a href="/">Clients</a>.</p>
+  <label for="matter">File under</label>
+  <select id="matter" name="matter">{{ parts.place_options(places, place) }}</select>
+  <p class="hint">Unfiled documents are listed on the Clients page, and you can move them later.</p>
+  <label for="model">AI review</label>
+  <select id="model" name="model">{{ parts.model_options("None: check citations and quotations only", models, providers, saved, chosen) }}</select>
+  <p class="hint" id="ai-hint">The AI model reads each opinion and says whether it supports your point. It receives the sentences around each citation, under your own account with that company. If the client or matter has blanks, it also receives the beginning and end of the brief to fill them in.</p>
+  <p class="hint" id="no-ai-hint" hidden>This matter is set to no AI, so only citations and quotations are checked.</p>
+  <button type="submit">Check this brief</button>
+  <p class="error" id="error" role="alert" hidden></p>
+</form>
+{% endblock %}
+{% block scripts %}<script src="/static/pick.js"></script><script src="/static/new_check.js"></script>{% endblock %}

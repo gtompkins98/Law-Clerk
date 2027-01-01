@@ -1,5 +1,6 @@
 """Where data lives: Firestore and Cloud Storage in production, SQLite on your own machine.
 
+Uploaded documents are files: in the bucket in production, in a folder on your own machine.
 Records are plain dictionaries. Each authority in a check is its own record, because one
 Firestore document can hold at most 1 MiB.
 """
@@ -31,6 +32,15 @@ class Store(Protocol):
         ...
 
     def release(self, check_id: str) -> None: ...
+    # Clients, matters and documents. The kind is the name of the collection.
+    def save_item(self, kind: str, item_id: str, item: Record) -> None: ...
+    def get_item(self, kind: str, item_id: str) -> Record | None: ...
+    def list_items(self, kind: str, user: str) -> list[Record]: ...
+    def update_item(self, kind: str, item_id: str, fields: Record) -> None: ...
+    def delete_item(self, kind: str, item_id: str) -> None: ...
+    def save_file(self, file_id: str, data: bytes) -> None: ...
+    def get_file(self, file_id: str) -> bytes | None: ...
+    def delete_file(self, file_id: str) -> None: ...
     def cache_get(self, name: str) -> Any | None: ...
     def cache_put(self, name: str, value: Any) -> None: ...
 
@@ -39,6 +49,7 @@ class SqliteStore:
     def __init__(self, path: str | Path):
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._lock = threading.RLock()
+        self._files = Path(path).parent / "documents"
         with self._lock, self._db:
             self._db.execute("CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
@@ -105,6 +116,38 @@ class SqliteStore:
     def release(self, check_id: str) -> None:
         self.update_check(check_id, {"lease": 0})
 
+    def save_item(self, kind: str, item_id: str, item: Record) -> None:
+        self._put(f"{kind}/{item_id}", item)
+
+    def get_item(self, kind: str, item_id: str) -> Record | None:
+        return self._get(f"{kind}/{item_id}")
+
+    def list_items(self, kind: str, user: str) -> list[Record]:
+        return [item for item in self._under(f"{kind}/") if item["owner"] == user]
+
+    def update_item(self, kind: str, item_id: str, fields: Record) -> None:
+        with self._lock:
+            item = self.get_item(kind, item_id)
+            if item is not None:
+                self.save_item(kind, item_id, item | fields)
+
+    def delete_item(self, kind: str, item_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM records WHERE key = ?", (f"{kind}/{item_id}",))
+
+    def save_file(self, file_id: str, data: bytes) -> None:
+        self._files.mkdir(mode=0o700, exist_ok=True)
+        (self._files / file_id).write_bytes(data)
+
+    def get_file(self, file_id: str) -> bytes | None:
+        try:
+            return (self._files / file_id).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def delete_file(self, file_id: str) -> None:
+        (self._files / file_id).unlink(missing_ok=True)
+
     def cache_get(self, name: str) -> Any | None:
         return self._get(f"cache/{name}")
 
@@ -113,7 +156,7 @@ class SqliteStore:
 
 
 class CloudStore:
-    """Firestore for records, Cloud Storage for the shared cache of public court opinions."""
+    """Firestore for records, Cloud Storage for documents and the shared cache of public court opinions."""
 
     def __init__(self, project: str | None, bucket: str, database: str = "(default)"):
         from google.cloud import firestore, storage  # type: ignore[attr-defined]
@@ -186,6 +229,46 @@ class CloudStore:
 
     def release(self, check_id: str) -> None:
         self.update_check(check_id, {"lease": 0})
+
+    def save_item(self, kind: str, item_id: str, item: Record) -> None:
+        self._db.collection(kind).document(item_id).set(item)
+
+    def get_item(self, kind: str, item_id: str) -> Record | None:
+        return self._db.collection(kind).document(item_id).get().to_dict()
+
+    def list_items(self, kind: str, user: str) -> list[Record]:
+        query = self._db.collection(kind).where(filter=self._firestore.FieldFilter("owner", "==", user))
+        return [snapshot.to_dict() or {} for snapshot in query.stream()]
+
+    def update_item(self, kind: str, item_id: str, fields: Record) -> None:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            self._db.collection(kind).document(item_id).update(fields)
+        except NotFound:
+            pass  # deleted in the meantime
+
+    def delete_item(self, kind: str, item_id: str) -> None:
+        self._db.collection(kind).document(item_id).delete()
+
+    def save_file(self, file_id: str, data: bytes) -> None:
+        self._bucket.blob(f"documents/{file_id}").upload_from_string(data, content_type="application/octet-stream")
+
+    def get_file(self, file_id: str) -> bytes | None:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            return bytes(self._bucket.blob(f"documents/{file_id}").download_as_bytes())
+        except NotFound:
+            return None
+
+    def delete_file(self, file_id: str) -> None:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            self._bucket.blob(f"documents/{file_id}").delete()
+        except NotFound:
+            pass
 
     def cache_get(self, name: str) -> Any | None:
         from google.api_core.exceptions import NotFound

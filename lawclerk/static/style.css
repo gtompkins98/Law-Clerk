@@ -35,7 +35,7 @@ input, select { font: inherit; color: inherit; background: var(--paper); border:
 .row input { margin: 0; min-width: 0; }
 button { font: inherit; font-weight: 600; padding: .5rem 1rem; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); cursor: pointer; white-space: nowrap; }
 button:disabled { opacity: .6; cursor: default; }
-button.plain { background: none; color: var(--accent); padding: .25rem; font-weight: 400; text-decoration: underline; text-underline-offset: 2px; }
+button.plain { background: none; color: var(--accent); padding: .25rem; font-weight: 400; white-space: normal; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .notice { background: var(--field); border-radius: 8px; padding: .75rem 1rem; margin: 1rem 0; }
 .notice button { margin-left: .75rem; }
@@ -46,6 +46,22 @@ button.plain { background: none; color: var(--accent); padding: .25rem; font-wei
 .checks li { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; padding: .6rem 0; border-top: 1px solid var(--line); }
 .checks a { overflow-wrap: anywhere; }
 .checks .meta { margin: 0; flex: 1; }
+.trail { color: var(--soft); font-size: .9rem; margin: 0 0 .5rem; overflow-wrap: anywhere; }
+.outline, .outline ul { list-style: none; margin: 0; padding: 0; }
+.outline > li { border-top: 1px solid var(--line); padding: .75rem 0; }
+.outline .client { font: 600 1.1rem var(--serif); }
+.outline ul { padding-left: 1.25rem; }
+.outline ul li { padding: .25rem 0; }
+.outline a { overflow-wrap: anywhere; }
+.outline .meta { margin: 0 0 0 .5rem; }
+.hint.last { margin-bottom: 0; }
+.filled { color: var(--look); font-size: .9rem; margin: .25rem 0 0; }
+.fields label, #fill-from label { margin-top: 1rem; }
+.fields label:first-child { margin-top: 0; }
+.fields .hint { margin-bottom: 0; }
+.fields button, #fill-from button { margin-top: 1.25rem; }
+.row select { margin: 0; min-width: 0; }
+details.panel { margin-top: 0; }
 
 .filters + .filters { margin-top: .5rem; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0 .5rem; }

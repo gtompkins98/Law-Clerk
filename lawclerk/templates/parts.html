@@ -1,0 +1,58 @@
+{% macro trail(client, matter, document=none) %}
+<p class="trail"><a href="/">Clients</a>{% if matter %}{% if client %} › <a href="/clients/{{ client.id }}">{{ client.name }}</a>{% endif %} › <a href="/matters/{{ matter.id }}">{{ matter.name }}</a>{% elif document %} › Unfiled{% endif %}{% if document %} › <a href="/documents/{{ document.id }}">{{ document.title }}</a>{% endif %}</p>
+{% endmacro %}
+
+{% macro model_options(empty, models, providers, saved, chosen) %}
+<option value="">{{ empty }}</option>
+{% for provider, provider_name in providers.items() %}
+<optgroup label="{{ provider_name }}{% if provider not in saved %} (add a key in Settings){% endif %}">
+  {% for model in models if model.provider == provider %}
+  <option value="{{ model.id }}" {% if provider not in saved %}disabled{% elif model.id == chosen %}selected{% endif %}>{{ model.label }} ({{ model.note }})</option>
+  {% endfor %}
+</optgroup>
+{% endfor %}
+{% endmacro %}
+
+{% macro place_options(places, place) %}
+<option value="">Unfiled</option>
+<option value="new" {% if place == "new" %}selected{% endif %}>New client and matter</option>
+{% for client, matters in places if matters %}
+<optgroup label="{{ client.name }}">
+  {% for matter in matters %}
+  <option value="{{ matter.id }}" {% if matter.id == place %}selected{% endif %} {% if not matter.ai %}data-no-ai{% endif %}>{{ matter.name }}{% if not matter.ai %} (no AI){% endif %}</option>
+  {% endfor %}
+</optgroup>
+{% endfor %}
+{% endmacro %}
+
+{% macro delete(path, label, contents="", after="") %}
+<button type="button" class="plain" data-delete="{{ path }}" data-sure="{{ contents }}" data-after="{{ after }}">{{ label }}</button>
+{% endmacro %}
+
+{% macro check_list(checks, by_id) %}
+<ul class="checks">
+  {% for check in checks %}
+  <li>
+    <a href="/checks/{{ check.id }}">{{ check.title }}</a>
+    <span class="meta"><time datetime="{{ check.created }}">{{ check.created[:10] }}</time>, {{ check.count }} {{ "authority" if check.count == 1 else "authorities" }}, {{ by_id[check.model].label if check.model in by_id else "no AI review" }}{% if check.status != "done" %}, not finished{% endif %}{% if check.outdated %}. <strong>Out of date</strong>{% endif %}</span>
+    {{ delete("/api/checks/" ~ check.id, "Delete") }}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro document_list(documents, latest) %}
+<ul class="checks">
+  {% for document in documents %}
+  <li>
+    <a href="/documents/{{ document.id }}">{{ document.title }}</a>
+    <span class="meta">Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>{% if document.id in latest %}{% set check = latest[document.id] %}. <a href="/checks/{{ check.id }}">{{ "Latest report" if check.status == "done" else "Unfinished report" }}</a>{% if check.outdated %} (<strong>Out of date</strong>){% endif %}{% endif %}</span>
+    {{ delete("/api/documents/" ~ document.id, "Delete", "Delete it and its reports for good?") }}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro count(number, word) %}{{ number }} {{ word }}{% if number != 1 %}s{% endif %}{% endmacro %}
+
+{% macro about(matter, areas) %}{{ [areas.get(matter.area, ""), matter.court, matter.case_number] | select | join(", ") }}{% endmacro %}

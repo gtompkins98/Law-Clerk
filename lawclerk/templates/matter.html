@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}{{ matter.name }} · Law Clerk{% endblock %}
+{% macro filled(source) %}{% if source %}<p class="filled">Filled in by AI from {{ source }}</p>{% endif %}{% endmacro %}
+{% block main %}
+<p class="trail"><a href="/">Clients</a>{% if client %} › <a href="/clients/{{ client.id }}">{{ client.name }}</a>{% endif %}</p>
+<h1 class="file">{{ matter.name }}</h1>
+<p class="meta">{{ [parts.about(matter, areas) | trim, "" if matter.ai else "no AI"] | select | join(", ") }}</p>
+{% if matter.note %}<p class="notice">{{ matter.note }}</p>{% endif %}
+{% if matter.ai_filled or (client and client.ai_filled) %}
+<p class="notice">An AI model filled in some of these details{% if client and client.ai_filled.name %}, including the client’s name{% endif %}. Check them under Matter details, since it can misread a document or take the other side for your client.</p>
+{% endif %}
+<p class="error" id="error" role="alert" hidden></p>
+
+<h2>Documents</h2>
+{% if documents %}{{ parts.document_list(documents, latest) }}{% else %}<p>No documents yet.</p>{% endif %}
+<form id="add-document" class="panel" data-matter="{{ matter.id }}">
+  <label for="file">Add a document</label>
+  <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
+  <p class="hint">Word, PDF or plain text, up to 25 MB. Law Clerk keeps the file until you delete it.</p>
+  {% if unfilled and matter.ai %}
+  <label for="fill">Fill in blank details with</label>
+  <select id="fill">{{ parts.model_options("No AI: I will type them", models, providers, saved, chosen) }}</select>
+  <p class="hint">The AI model receives the beginning and end of the document, where the caption and signatures are. It fills in only blanks and stand-in names, never anything you typed.</p>
+  {% endif %}
+  <button type="submit">Add document</button>
+</form>
+{% if unfilled and matter.ai and documents %}
+<details class="panel">
+  <summary>Fill in blank details from a document already here</summary>
+  <form id="fill-from" data-matter="{{ matter.id }}">
+    <label for="from">Document</label>
+    <select id="from">{% for document in documents %}<option value="{{ document.id }}">{{ document.title }}</option>{% endfor %}</select>
+    <label for="from-model">AI model</label>
+    <select id="from-model" required>{{ parts.model_options("Choose a model", models, providers, saved, chosen) }}</select>
+    <button type="submit">Fill in</button>
+  </form>
+</details>
+{% endif %}
+
+<h2>Matter details</h2>
+<form class="panel fields" data-send="/api/matters/{{ matter.id }}" data-method="PUT">
+  <label for="client">Client</label>
+  <select id="client" name="client">{% for other in clients %}<option value="{{ other.id }}" {% if other.id == matter.client %}selected{% endif %}>{{ other.name }}</option>{% endfor %}</select>
+  {{ filled(matter.ai_filled.client or (client.ai_filled.name if client)) }}
+  {% if client %}<p class="hint"><a href="/clients/{{ client.id }}">Rename this client</a></p>{% endif %}
+  <label for="name">Matter name</label>
+  <input id="name" name="name" maxlength="200" autocomplete="off" value="{{ matter.name }}">
+  {{ filled(matter.ai_filled.name) }}
+  <label for="court">Court</label>
+  <input id="court" name="court" maxlength="200" autocomplete="off" value="{{ matter.court }}" placeholder="Such as S.D.N.Y.">
+  {{ filled(matter.ai_filled.court) }}
+  <label for="case_number">Case number</label>
+  <input id="case_number" name="case_number" maxlength="200" autocomplete="off" value="{{ matter.case_number }}">
+  {{ filled(matter.ai_filled.case_number) }}
+  <label for="area">Kind of case</label>
+  <select id="area" name="area">
+    <option value="">Not set</option>
+    {% for value, label in areas.items() %}<option value="{{ value }}" {% if value == matter.area %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  {{ filled(matter.ai_filled.area) }}
+  <label for="ai">Confidentiality</label>
+  <select id="ai" name="ai">
+    <option value="yes" {% if matter.ai %}selected{% endif %}>AI allowed, when I choose a model</option>
+    <option value="" {% if not matter.ai %}selected{% endif %}>No AI: never send this matter to an AI company</option>
+  </select>
+  <p class="hint">Either way, a citation check sends citations such as “517 U.S. 370” to CourtListener, never the document’s words.</p>
+  <button type="submit">Save details</button>
+</form>
+<p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(documents | length, "document") | trim) ~ " for good?", ("/clients/" ~ client.id) if client else "/") }}</p>
+{% endblock %}
+{% block scripts %}<script src="/static/pick.js"></script><script src="/static/files.js"></script>{% endblock %}

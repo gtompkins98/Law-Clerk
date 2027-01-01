@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}{{ client.name }} · Law Clerk{% endblock %}
+{% block main %}
+{{ parts.trail(none, none) }}
+<h1>{{ client.name }}</h1>
+<p class="error" id="error" role="alert" hidden></p>
+<form class="panel" data-send="/api/clients/{{ client.id }}" data-method="PUT">
+  <label for="name">Client name</label>
+  <div class="row">
+    <input id="name" name="name" maxlength="200" autocomplete="off" value="{{ client.name }}">
+    <button type="submit">Save</button>
+  </div>
+  {% if client.ai_filled.name %}<p class="filled">Filled in by AI from {{ client.ai_filled.name }}. Correct it if needed, then save.</p>{% endif %}
+</form>
+<h2>Matters</h2>
+{% if matters %}
+<ul class="checks">
+  {% for matter in matters %}
+  <li>
+    <a href="/matters/{{ matter.id }}">{{ matter.name }}</a>
+    <span class="meta">{{ [parts.about(matter, areas) | trim, parts.count(counts[matter.id], "document") | trim, "" if matter.ai else "no AI"] | select | join(", ") }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No matters yet.</p>
+{% endif %}
+<form class="panel" data-send="/api/clients/{{ client.id }}/matters" data-method="POST" data-go="matter">
+  <label for="matter-name">New matter</label>
+  <div class="row">
+    <input id="matter-name" name="name" maxlength="200" autocomplete="off" placeholder="Name, or leave blank to fill in from a document">
+    <button type="submit">Add</button>
+  </div>
+</form>
+<p>{{ parts.delete("/api/clients/" ~ client.id, "Delete this client", "Delete this client, " ~ (parts.count(matters | length, "matter") | trim) ~ " and " ~ (parts.count(counts.values() | sum, "document") | trim) ~ " for good?", "/") }}</p>
+{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script>{% endblock %}

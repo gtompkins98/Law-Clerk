@@ -237,7 +237,7 @@ def test_local_mode_refuses_to_run_on_cloud_run(monkeypatch):
 
 
 def test_settings_has_a_way_back_to_checking(client):
-    assert '<a href="/" >Check citations</a>' in client.get("/settings").text
+    assert '<a href="/check" >Check citations</a>' in client.get("/settings").text
 
 
 def test_passage_shown_is_the_opinions_text_even_if_the_model_slips(client, monkeypatch):
@@ -402,7 +402,7 @@ def test_a_report_made_under_older_rules_says_so(client, config):
     assert "out of date" not in client.get(page).text and "Out of date" not in client.get("/").text
     store = SqliteStore(config.data_dir / "test.db")
     store.update_check(check_id, {"rules": 0})
-    assert "upload it again" in client.get(page).text and "Out of date" in client.get("/").text
+    assert "Check it again" in client.get(page).text and "Out of date" in client.get("/").text
 
 
 @pytest.mark.parametrize("has_signal", [True, False])
