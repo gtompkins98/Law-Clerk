@@ -26,9 +26,9 @@ def store(request, tmp_path):
 
 
 def test_checks_round_trip(store):
-    authorities = [{"n": n, "uses": [{"diff": [{"side": "same", "text": "a"}]}]} for n in range(12)]
+    authorities = [{"n": n, "uses": [{"diff": [{"side": "same", "text": "a"}]}]} for n in range(45)]
     store.create_check("one", {"owner": "me", "created": "2026"}, authorities)
-    assert [a["n"] for a in store.authorities("one")] == list(range(12))
+    assert [a["n"] for a in store.authorities("one")] == list(range(45))
     store.save_authority("one", 3, {"n": 99})
     store.update_check("one", {"status": "done"})
     assert store.authorities("one")[3] == {"n": 99}

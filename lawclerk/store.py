@@ -136,10 +136,12 @@ class CloudStore:
         self._user(user).set(fields, merge=list(fields))
 
     def create_check(self, check_id: str, check: Record, authorities: list[Record]) -> None:
-        writer = self._db.bulk_writer()
-        for number, authority in enumerate(authorities):
-            writer.set(self._check(check_id).collection("authorities").document(f"{number:05}"), authority)
-        writer.close()
+        # A batch raises an error if any record is refused, so none can go missing quietly.
+        for start in range(0, len(authorities), 20):
+            batch = self._db.batch()
+            for number, authority in enumerate(authorities[start : start + 20], start):
+                batch.set(self._check(check_id).collection("authorities").document(f"{number:05}"), authority)
+            batch.commit()
         # The check goes last, so a half-written one is never listed.
         self._check(check_id).set(check | {"id": check_id})
 
