@@ -17,7 +17,7 @@ from google.oauth2 import id_token
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
-from .checker import LEASE_SECONDS, Checker, assess, new_records
+from .checker import LEASE_SECONDS, RULES, Checker, assess, new_records
 from .citations import extract
 from .config import Config, from_environment
 from .courtlistener import CourtListener, CourtListenerAccessError, CourtListenerError
@@ -193,6 +193,14 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     # --- Checks -------------------------------------------------------------------------
 
+    def outdated(check: Record) -> bool:
+        if "rules" not in check:
+            # Reports did not record this at first. Those made under the first numbered rules note each signal.
+            uses = [use for record in store.authorities(check["id"]) for use in record["uses"]]
+            check["rules"] = 1 if any("signal" in use for use in uses) else 0
+            store.update_check(check["id"], {"rules": check["rules"]})
+        return bool(check["rules"] < RULES)
+
     @app.get("/")
     def home(request: Request, user: User) -> Response:
         profile = store.get_user(user)
@@ -200,7 +208,8 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return page(
             request,
             "home.html",
-            checks=store.list_checks(user),
+            checks=[check | {"outdated": outdated(check)} for check in store.list_checks(user)],
+            by_id=BY_ID,
             models=MODELS,
             providers=PROVIDERS,
             saved=saved,
@@ -230,6 +239,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             "model": model,
             "status": "running",
             "message": "",
+            "rules": RULES,
             "created": datetime.now(UTC).isoformat(),
             "count": len(found.authorities),
             "loose_quotes": found.loose_quotes[:200],
@@ -242,7 +252,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     @app.get("/checks/{check_id}")
     def show_check(request: Request, check: Owned) -> Response:
         model = BY_ID.get(check["model"])
-        return page(request, "check.html", check=check, model=model.label if model else "")
+        return page(request, "check.html", check=check, model=model.label if model else "", outdated=outdated(check))
 
     @app.get("/api/checks/{check_id}")
     def read_check(check: Owned) -> Record:

@@ -149,6 +149,11 @@ def test_slips_in_a_reporter_do_not_lose_the_case(cite):
         ("In re Foo, 12 Xyz. Rptr. 55, 57 (Tex. App. 1990)", "In re Foo"),
         ("6 Charles A. Wright & Arthur R. Miller, Federal Practice & Procedure § 1417 (3d ed. 2010)", ""),
         ("Restatement (Second) of Judgments § 22 (1982)", ""),
+        ("Foo Corp. v. Bar LLC, 2009 W.L. 12345, *4 (N.D.Tex.2009)", "Foo Corp. v. Bar LLC"),
+        ("Foo Corp. v. Bar LLC, No. 3:08-CV-1234 (N.D.Tex.2009)", "Foo Corp. v. Bar LLC"),
+        ("Foo Corp. v. Bar LLC, Civ. A. No. 08-1234, 2009 WL 12345 (N.D. Tex. Mar. 3,2009)", "Foo Corp. v. Bar LLC"),
+        ("Foo Corp. v. Bar LLC (N.D. Tex. 2009)", "Foo Corp. v. Bar LLC"),
+        ("Foo Corp. v. Bar LLC, No. 3:08-CV-1234", "Foo Corp. v. Bar LLC"),
         ("Tex. Civ. Prac. & Rem. Code § 16.069 (West 2008)", ""),
     ],
 )
@@ -190,6 +195,13 @@ def test_the_end_of_a_broken_citation_is_listed(before, cited):
     )
     [broken] = [a for a in found.authorities if a.unverifiable]
     assert broken.cites[0].startswith(cited) and len(found.authorities) == 2
+
+
+def test_a_loose_quotation_that_opens_a_parenthetical_shows_what_is_before_it():
+    [item] = listed(
+        "The rule holds. Order at page nine (“the claim here is compulsory in nature” to that claim)."
+    ).loose_quotes
+    assert item["before"].endswith("Order at page nine (") or item["before"].endswith("Order at page nine")
 
 
 def test_signals():

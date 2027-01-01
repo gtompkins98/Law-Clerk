@@ -45,3 +45,10 @@ document.getElementById("sign-out")?.addEventListener("click", async () => {
   await call("POST", "/api/sign-out");
   location.href = "/sign-in";
 });
+
+// The server writes times in UTC. Show them in the reader's own time zone.
+document.addEventListener("DOMContentLoaded", () => {
+  for (const time of document.querySelectorAll("time")) {
+    time.textContent = new Date(time.dateTime).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+});

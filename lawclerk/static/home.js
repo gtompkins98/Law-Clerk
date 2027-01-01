@@ -15,10 +15,6 @@ document.getElementById("new-check").addEventListener("submit", async (event) =>
   }
 });
 
-for (const time of document.querySelectorAll("time")) {
-  time.textContent = new Date(time.dateTime).toLocaleDateString(undefined, { dateStyle: "medium" });
-}
-
 // The first click asks and the second deletes.
 for (const button of document.querySelectorAll("[data-delete]")) {
   button.addEventListener("click", async () => {

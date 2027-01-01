@@ -1,12 +1,14 @@
+import conftest
 import pytest
 from fastapi.testclient import TestClient
 
 from lawclerk import app as app_module
 from lawclerk import support
 from lawclerk.app import create_app
-from lawclerk.checker import assess
+from lawclerk.checker import assess, other_series
 from lawclerk.config import Config, from_environment
 from lawclerk.models import ModelAccessError, ModelError
+from lawclerk.names import misspelled
 from lawclerk.store import SqliteStore
 from lawclerk.support import Finding, Findings
 
@@ -68,8 +70,8 @@ def test_only_citations_are_sent_and_repeat_checks_use_the_cache(client, court):
     assert "415+F.3d+1303" in lookup and "Judges" not in lookup and "Phillips" not in lookup
     first = len(court.requests)
     finish(client, start(client))
-    # Only the citation that was not found is asked about again.
-    assert len(court.requests) == first + 1
+    # Only the citation that was not found is asked about again, and then its volume and page in other series.
+    assert len(court.requests) == first + 2
 
 
 def test_limit_pauses_and_then_continues(client, court):
@@ -91,6 +93,7 @@ def finding(**given):
     usual = {
         "use": "relied_on",
         "parenthetical": "none",
+        "unsupported_part": "",
         "parenthetical_reason": "",
         "better_signal": "keep",
         "signal_reason": "",
@@ -390,3 +393,72 @@ def test_a_better_signal_is_suggested_only_when_it_helps(client, monkeypatch, si
     assert f"<signal>{signal.lower().strip(' ,') or 'none'}</signal>" in seen[0][1]
     assert case["uses"][0]["finding"]["signal"] == shown
     assert any("Another signal" in flag["text"] for flag in case["flags"]) == bool(shown)
+
+
+def test_a_report_made_under_older_rules_says_so(client, config):
+    check_id = start(client)
+    finish(client, check_id)
+    page = f"/checks/{check_id}"
+    assert "out of date" not in client.get(page).text and "Out of date" not in client.get("/").text
+    store = SqliteStore(config.data_dir / "test.db")
+    store.update_check(check_id, {"rules": 0})
+    assert "upload it again" in client.get(page).text and "Out of date" in client.get("/").text
+
+
+@pytest.mark.parametrize("has_signal", [True, False])
+def test_a_report_from_before_rules_were_numbered_is_sorted_out(client, config, has_signal):
+    store = SqliteStore(config.data_dir / "test.db")
+    use = {"where": "p. 1", "cite": "x"} | ({"signal": ""} if has_signal else {})
+    check = {"owner": "local", "title": "Old", "model": "", "status": "done", "created": "2027-01-01T00:00:00+00:00"}
+    store.create_check("old", check | {"count": 1}, [{"uses": [use]}])
+    assert "upload it again" in client.get("/checks/old").text
+    assert store.get_check("old")["rules"] == (1 if has_signal else 0)
+
+
+@pytest.mark.parametrize(
+    "part, verdict, shown",
+    [
+        ("in the vast majority of cases", "supports", "in the vast majority of cases"),
+        ("In The Vast Majority of cases.", "partly", "in the vast majority of cases"),
+        ("words the brief never used", "supports", ""),
+        ("in the vast majority of cases", "does_not", ""),  # the verdict already says it all
+    ],
+)
+def test_the_part_a_case_does_not_support_is_reported(client, monkeypatch, part, verdict, shown):
+    answer = finding(place=0, verdict=verdict, reason="Why.", passage="", unsupported_part=part)
+    seen = use_model(client, monkeypatch, [answer])
+    text = (
+        "Strength matters in the vast majority of cases where marks are close. {}"
+        "Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. 1961)."
+    )
+    [case] = finish(client, start(client, "claude-opus-5-6", text.format("See ")))["authorities"]
+    assert case["uses"][0]["finding"]["beyond"] == shown
+    assert any("The case may not support “" in flag["text"] for flag in case["flags"]) == bool(shown)
+    assert "The statement says “vast majority”" in seen[0][1]
+    finish(client, start(client, "claude-opus-5-6", text.format("See, e.g., ")))
+    assert "The statement says" not in seen[1][1]
+
+
+def test_the_right_case_is_found_in_another_series(client, court, monkeypatch):
+    seen = use_model(client, monkeypatch, [finding(place=0, verdict="supports", reason="Yes.", passage="")])
+    moved = conftest.CASES["287 F.2d 492"] | {"case_name": "Burdick v. Green"}
+    right = conftest.CASES["287 F.2d 492"] | {"id": 3, "date_filed": "2001-02-28"}
+    monkeypatch.setitem(conftest.CASES, "287 F.2d 492", moved)
+    monkeypatch.setitem(conftest.CASES, "287 F.3d 492", right)
+    text = "Strength matters. Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. {})."
+    [case] = finish(client, start(client, "claude-opus-5-6", text.format(2001)))["authorities"]
+    assert "leads to Burdick v. Green (1961). The case the brief names is at 287 F.3d 492" in case["flags"][0]["text"]
+    assert case["level"] == "problem" and case["uses"][0]["finding"]["verdict"] == "supports" and len(seen) == 1
+    # A case from some other year is not offered.
+    [case] = finish(client, start(client, "claude-opus-5-6", text.format(1999)))["authorities"]
+    assert "belongs to a different case: Burdick v. Green" in case["flags"][0]["text"] and len(seen) == 1
+
+
+def test_other_series():
+    assert other_series("214 F.2d 770") == ["214 F. 770", "214 F.3d 770", "214 F.4th 770"]
+    assert other_series("571 F.Supp.2d 33") == ["571 F. Supp. 33", "571 F. Supp. 3d 33"]
+    assert other_series("371 U.S. 57") == [] and other_series("35 U.S.C. § 101") == []
+
+
+def test_letters_in_the_wrong_order_are_a_misspelling():
+    assert misspelled("Blue Hoseiry, Inc. v. Red", "BLUE HOSIERY, INC. v. RED") == ("Hoseiry", "Hosiery")

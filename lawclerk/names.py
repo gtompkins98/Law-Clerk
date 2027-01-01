@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import OSA
 
 # Words that appear in too many captions to identify a party.
 COMMON = {
@@ -68,6 +68,6 @@ def misspelled(cited: str, *captions: str) -> tuple[str, str] | None:
         for other in words.values():
             if len(other) < 5 or other.lower() in COMMON or word.lower().rstrip("s") == other.lower().rstrip("s"):
                 continue
-            if Levenshtein.distance(word.lower(), other.lower()) <= (1 if len(word) < 8 else 2):
-                return word, other
+            if OSA.distance(word.lower(), other.lower()) <= (1 if len(word) < 8 else 2):
+                return word, other.capitalize() if other.isupper() else other
     return None
