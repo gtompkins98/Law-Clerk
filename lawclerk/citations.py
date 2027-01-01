@@ -66,6 +66,11 @@ COURT_YEAR = re.compile(
 SECONDARY = re.compile(r"§|\bed\.|Restatement|Treatise|Am\. Jur|C\.J\.S|\bsupp\.\s", re.I)
 UNREAD = "The app could not read this citation, so nothing about it was checked. Check it by hand."
 
+SIGNAL = re.compile(
+    r"(?:^|(?<=[\s(;,.”\"]))(but see,? e\.g\.|but see|but cf\.|see,? e\.g\.|see also|see generally"
+    r"|see|accord|cf\.|contra|compare|e\.g\.)[\s,]*$",
+    re.I,
+)
 OTHER_WRITING = re.compile(r"\b(dissent|concurr|plurality)", re.I)
 
 
@@ -94,6 +99,7 @@ class Use:
     order: int = 0
     writing: str = ""  # "dissent", "concurr" or "plurality" when the brief says so
     parenthetical: str = ""
+    signal: str = ""  # "see", "cf." and so on, in lower case
 
 
 @dataclass
@@ -135,6 +141,7 @@ class _Mention:
     parenthetical: str
     nested: bool = False
     table: bool = False
+    signal: str = ""
 
 
 def extract(streams: list[Stream]) -> Extraction:
@@ -628,7 +635,10 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             proposition, earlier, lead_end, group = shared
             group.end = mention.end
             own = []
+            # In a string of citations, a signal carries on until the next one.
+            mention.signal = _signal(text, mention.start) or before.signal
         else:
+            mention.signal = _signal(text, mention.start)
             lead = text[max(begin, before.end if before else 0) : mention.start]
             lead_start = mention.start - len(lead)
             signal_only = len(re.findall(r"\w+", SIGNAL_WORDS.sub("", lead)))
@@ -711,6 +721,12 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             result.loose_quotes.append(item)
 
 
+def _signal(text: str, start: int) -> str:
+    """The signal just before a citation, or "" when there is none."""
+    found = SIGNAL.search(text[max(0, start - 24) : start])
+    return re.sub(r"see e", "see, e", " ".join(found.group(1).lower().split())) if found else ""
+
+
 def _add_use(
     stream: Stream, original: str, mention: _Mention, proposition: str, context: str, quotes: list[str], group: _Group
 ) -> None:
@@ -728,6 +744,7 @@ def _add_use(
             mention.start,
             writing.group(1).lower() if writing else "",
             _clean(mention.parenthetical),
+            mention.signal,
         )
     )
 

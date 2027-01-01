@@ -40,7 +40,12 @@ down because the decision fails to support, or contradicts, a position the brief
 someone else.
 
 Second, the verdict. What you are judging depends on the use:
-- "relied_on": does the decision support the statement?
+- "relied_on": does the decision support the statement as strongly as the signal in front of the \
+citation claims? No signal claims that the decision directly states the point, or is the source of a \
+quotation, or is the case the sentence names. "See" claims that it clearly supports the point, though \
+the reader must take an obvious step to get there. "E.g." says that it is one of several examples. \
+"See also" and "accord" offer further support. "Cf." claims only a useful comparison. "See generally" \
+offers background. So support by an obvious step is "supports" after "see", but "partly" with no signal.
 - "distinguished": does the decision have the feature that the brief says sets it apart? If the \
 brief only says that the facts are different, compare the decision's facts and reasoning with what \
 the surrounding text says about this case.
@@ -64,6 +69,17 @@ compared with the decision separately, so do not mark one down for its wording:
 "citation omitted" or "quoting" another case.
 If it is "partly" or "inaccurate", say what is wrong in parenthetical_reason. Otherwise leave that \
 empty.
+
+Fourth, the signal, for "relied_on" and "contrary" only. In better_signal, name the signal that \
+would fit when the one used claims clearly more or less than the decision gives:
+- When the statement says what courts do generally or in most cases, and the decision is one \
+instance of it, "see, e.g.," fits better than no signal.
+- When the decision supports the point only by an obvious step, "see" fits better than no signal.
+- When it only offers a comparison, "cf." fits better. When it goes the other way, "but see" does.
+- Use "keep" when the signal fits or the choice is close, for a quotation from the decision, and when \
+the decision does not support the point at all, because a signal cannot cure that.
+A better signal does not change the verdict. If you name one, give the reason in signal_reason in one \
+sentence. Otherwise leave that empty.
 
 Then copy the passage from the decision that best bears on the verdict, word for word. This \
 passage is the most important part of your answer, because the lawyer will set it beside the brief:
@@ -95,6 +111,8 @@ class Finding(BaseModel):
     reason: str
     parenthetical: Literal["accurate", "partly", "inaccurate", "unclear", "none"]
     parenthetical_reason: str
+    better_signal: Literal["keep", "no signal", "see", "see, e.g.,", "see also", "accord", "cf.", "but see", "contra"]
+    signal_reason: str
     passage: str = Field(
         description="The passage that best bears on the verdict, copied word for word from the decision, or empty."
     )
@@ -125,6 +143,14 @@ def too_long(opinions: list[OpinionText]) -> bool:
     return sum(len(opinion.text) for opinion in opinions) > MAX_OPINION_CHARS
 
 
+def _signal(finding: Finding, used: str) -> str:
+    """The signal to suggest, or "" when the brief's own should stay."""
+    better = finding.better_signal
+    same = better.rstrip(",. ") == (used or "no signal").rstrip(",. ")
+    useful = finding.use in ("relied_on", "contrary") and finding.verdict in ("supports", "partly")
+    return better if useful and better != "keep" and not same else ""
+
+
 def judge(model: Model, key: str, record: dict[str, Any], opinions: list[OpinionText]) -> dict[int, Any]:
     """Return a finding for each use that has a proposition, keyed by its position."""
     places = [(number, use) for number, use in enumerate(record["uses"]) if use["proposition"]]
@@ -136,6 +162,7 @@ def judge(model: Model, key: str, record: dict[str, Any], opinions: list[Opinion
     case = record["case"]
     brief = "\n\n".join(
         f'<place number="{number}">\n<statement>{use["proposition"]}</statement>\n'
+        f"<signal>{use.get('signal') or 'none'}</signal>\n"
         f"<citation>{use['cite']}</citation>\n<parenthetical>{use.get('parenthetical', '')}</parenthetical>\n"
         f"<surrounding_text>{use['context']}</surrounding_text>\n</place>"
         for number, use in places
@@ -158,6 +185,8 @@ def judge(model: Model, key: str, record: dict[str, Any], opinions: list[Opinion
             "reason": finding.reason,
             "parenthetical": finding.parenthetical if places_by[finding.place].get("parenthetical") else "none",
             "parenthetical_reason": finding.parenthetical_reason,
+            "signal": _signal(finding, places_by[finding.place].get("signal", "")),
+            "signal_reason": finding.signal_reason,
             "passage": "",
             "page": None,
         }

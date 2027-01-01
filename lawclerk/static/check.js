@@ -142,6 +142,9 @@ function drawPassage(authority, use) {
         el("strong", {}, `${VERDICTS[how][finding.verdict] || "Unclear"}. `), finding.reason),
       PARENTHETICALS[finding.parenthetical] && el("p", { class: "result" },
         el("strong", {}, `${PARENTHETICALS[finding.parenthetical]}. `), finding.parenthetical_reason || ""),
+      finding.signal && el("p", { class: "result" },
+        el("strong", {}, finding.signal === "no signal" ? "Consider dropping the signal. " : `Consider the signal “${finding.signal}” here. `),
+        use.signal ? `The brief uses “${use.signal}”. ` : "The brief uses none. ", finding.signal_reason || ""),
     ];
     if (finding.passage) {
       return [el("p", { class: "label" }, `${passageLabel(how, finding.verdict)}${finding.page ? pageOf(finding.page) : ", page not marked in this copy"}${kind}`),

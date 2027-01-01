@@ -190,3 +190,19 @@ def test_the_end_of_a_broken_citation_is_listed(before, cited):
     )
     [broken] = [a for a in found.authorities if a.unverifiable]
     assert broken.cites[0].startswith(cited) and len(found.authorities) == 2
+
+
+def test_signals():
+    found = listed(
+        "One rule. Foo v. Bar, 1 F.3d 2 (5th Cir. 1990). Two rule. See Foo v. Baz, 3 F.3d 4 (5th Cir. 1991); "
+        "Foo v. Qux, 5 F.3d 6 (5th Cir. 1992); but see Foo v. Zed, 7 F.3d 8 (5th Cir. 1993). Three rule. "
+        "See e.g., Foo v. Yew, 9 F.3d 10 (5th Cir. 1994). Four rule. Cf. id. at 11."
+    )
+    signals = {a.name: [use.signal for use in a.uses] for a in found.authorities}
+    assert signals == {
+        "Foo v. Bar": [""],
+        "Foo v. Baz": ["see"],
+        "Foo v. Qux": ["see"],
+        "Foo v. Zed": ["but see"],
+        "Foo v. Yew": ["see, e.g.", "cf."],
+    }

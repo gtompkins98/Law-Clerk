@@ -390,6 +390,8 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
             ):
                 if found:
                     flag(*found, number, "support")
+            if finding.get("signal"):
+                flag("look", f"Another signal may fit better here: {finding['signal'].rstrip(',')}", number, "support")
     if record["text"] == "unavailable":
         text = "CourtListener has no text for this opinion, so nothing beyond the citation was checked."
         flag("unchecked", text, topic="passage")

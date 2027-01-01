@@ -20,6 +20,8 @@ ANSWER = {
             "reason": "Yes.",
             "parenthetical": "none",
             "parenthetical_reason": "",
+            "better_signal": "keep",
+            "signal_reason": "",
             "passage": "",
             "passage_speaker": "this_court",
         }

@@ -88,7 +88,14 @@ def test_bad_token_pauses_with_an_explanation(client):
 
 
 def finding(**given):
-    usual = {"use": "relied_on", "parenthetical": "none", "parenthetical_reason": "", "passage_speaker": "this_court"}
+    usual = {
+        "use": "relied_on",
+        "parenthetical": "none",
+        "parenthetical_reason": "",
+        "better_signal": "keep",
+        "signal_reason": "",
+        "passage_speaker": "this_court",
+    }
     return Finding(**usual | given)
 
 
@@ -362,3 +369,24 @@ def test_a_misspelled_party_is_mentioned(client):
     text = "Strength matters. Polaroyd Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. 1961)."
     [case] = finish(client, start(client, text=text))["authorities"]
     assert any("“Polaroyd”, but CourtListener has “Polaroid”" in flag["text"] for flag in case["flags"])
+
+
+@pytest.mark.parametrize(
+    "signal, better, verdict, shown",
+    [
+        ("", "see, e.g.,", "partly", "see, e.g.,"),
+        ("See, e.g., ", "see, e.g.,", "supports", ""),  # already there
+        ("", "no signal", "supports", ""),
+        ("See ", "no signal", "supports", "no signal"),
+        ("", "keep", "supports", ""),
+        ("", "cf.", "does_not", ""),  # a signal cannot cure a case that does not support the point
+    ],
+)
+def test_a_better_signal_is_suggested_only_when_it_helps(client, monkeypatch, signal, better, verdict, shown):
+    answer = finding(place=0, verdict=verdict, reason="Why.", passage="", better_signal=better, signal_reason="So.")
+    seen = use_model(client, monkeypatch, [answer])
+    text = f"Most courts weigh strength. {signal}Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. 1961)."
+    [case] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
+    assert f"<signal>{signal.lower().strip(' ,') or 'none'}</signal>" in seen[0][1]
+    assert case["uses"][0]["finding"]["signal"] == shown
+    assert any("Another signal" in flag["text"] for flag in case["flags"]) == bool(shown)
