@@ -1,5 +1,6 @@
 """Send each provider's real client to a stand-in server, to pin down what goes over the wire."""
 
+import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -7,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from lawclerk.models import MODELS, ModelAccessError, ModelError, ask
+from lawclerk.models import test_key as check_key
 from lawclerk.support import Findings
 
 ANSWER = {"findings": [{"place": 0, "verdict": "supports", "reason": "Yes.", "passage": ""}]}
@@ -28,6 +30,11 @@ def server(monkeypatch):
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def do_GET(self):
+            self.headers["content-length"] = "2"
+            self.rfile = io.BytesIO(b"{}")
+            self.do_POST()
 
         def log_message(self, *args):
             pass
@@ -93,3 +100,74 @@ def test_errors_are_sorted_into_fixable_and_passing(server, model):
     server.status, server.reply = 200, replies(model.provider, '{"findings": [')
     with pytest.raises(ModelError):
         ask(model, "k", "s", "p", Findings)
+
+
+def google_refusal(code, status, reason, message):
+    info = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}
+    return code, {"error": {"code": code, "status": status, "message": message, "details": [info]}}
+
+
+# The first two are what Google sent back for made-up keys on 2027-01-01.
+@pytest.mark.parametrize(
+    "refusal, says",
+    [
+        (google_refusal(400, "INVALID_ARGUMENT", "API_KEY_INVALID", "API key not valid."), "did not recognize"),
+        (
+            google_refusal(401, "UNAUTHENTICATED", "ACCESS_TOKEN_TYPE_UNSUPPORTED", "API key not valid."),
+            "did not recognize",
+        ),
+        (google_refusal(403, "PERMISSION_DENIED", "SERVICE_DISABLED", "The API is disabled."), "API is disabled"),
+    ],
+)
+def test_google_refusals_give_googles_reason(server, refusal, says):
+    server.status, server.reply = refusal
+    for attempt in (
+        lambda: ask(MODELS[5], "the-key", "s", "p", Findings),
+        lambda: check_key("google", "the-key"),
+    ):
+        with pytest.raises(ModelAccessError) as caught:
+            attempt()
+        assert says in str(caught.value) and refusal[1]["error"]["details"][0]["reason"] in str(caught.value)
+
+
+@pytest.mark.parametrize("model", [MODELS[0], MODELS[3], MODELS[5]], ids=lambda m: m.provider)
+def test_key_test_and_hidden_key(server, model):
+    server.seen = []
+    server.reply = {"data": [], "models": [], "has_more": False, "object": "list"}
+    check_key(model.provider, "the-key")
+    [(path, headers, _)] = server.seen
+    assert "/models" in path and "the-key" not in path and "the-key" in json.dumps(headers)
+    server.status = 401
+    server.reply = {"error": {"type": "x", "code": "x", "message": "Wrong key: the-key, sk-ab***yz or AIzaOther."}}
+    for attempt in (
+        lambda: ask(model, "the-key", "s", "p", Findings),
+        lambda: check_key(model.provider, "the-key"),
+    ):
+        with pytest.raises(ModelAccessError) as caught:
+            attempt()
+        text = str(caught.value)
+        assert "Wrong key: [key]" in text
+        assert not any(part in text for part in ("the-key", "sk-ab", "yz", "AIza"))
+    server.status = 500
+    with pytest.raises(ModelError) as caught:
+        check_key(model.provider, "the-key")
+    assert not isinstance(caught.value, ModelAccessError)
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "google"])
+def test_unreachable_provider_is_not_called_a_bad_key(monkeypatch, provider):
+    for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with pytest.raises(ModelError, match="could not be reached") as caught:
+        check_key(provider, "the-key")
+    assert not isinstance(caught.value, ModelAccessError)
+
+
+def test_google_cloud_settings_do_not_redirect_gemini(server, monkeypatch):
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "some-project")
+    server.seen, server.reply = [], replies("google", json.dumps(ANSWER))
+    ask(MODELS[5], "the-key", "s", "p", Findings)
+    [(_, headers, _)] = server.seen
+    assert "the-key" in json.dumps(headers)

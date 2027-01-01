@@ -20,9 +20,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from .checker import LEASE_SECONDS, Checker, assess, new_records
 from .citations import extract
 from .config import Config, from_environment
-from .courtlistener import CourtListener, CourtListenerAccessError
+from .courtlistener import CourtListener, CourtListenerAccessError, CourtListenerError
 from .documents import DocumentError, read_document
-from .models import BY_ID, MODELS, PROVIDERS, ModelAccessError
+from .models import BY_ID, MODELS, PROVIDERS, ModelAccessError, ModelError, test_key
 from .store import CloudStore, Record, SqliteStore, Store
 
 HERE = Path(__file__).parent
@@ -163,19 +163,33 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return page(request, "settings.html", saved=set(saved))
 
     @app.put("/api/keys")
-    def save_key(body: KeyUpdate, user: User) -> dict[str, bool]:
+    def save_key(body: KeyUpdate, user: User) -> dict[str, Any]:
         if body.service not in KEY_NAMES:
             raise HTTPException(400, "Unknown service.")
         value = body.key.strip()
         if len(value) > 500 or not value.isprintable() or not value.isascii():
             raise HTTPException(400, "That does not look like a key.")
+        if " " in value:
+            raise HTTPException(400, "There is a space in that key, so it was not saved. Copy only the key itself.")
         keys = dict(store.get_user(user).get("keys", {}))
         if value:
             keys[body.service] = vault.encrypt(value.encode()).decode()
         else:
             keys.pop(body.service, None)
         store.save_user(user, {"keys": keys})
-        return {"saved": bool(value)}
+        if not value:
+            return {"saved": False}
+        # The key is kept whatever the test says: a new key can take a moment to start working.
+        try:
+            if body.service == "courtlistener":
+                CourtListener(value).test_token()
+            else:
+                test_key(body.service, value)
+        except (CourtListenerAccessError, ModelAccessError) as error:
+            return {"saved": True, "test": "refused", "message": str(error)}
+        except (CourtListenerError, ModelError) as error:
+            return {"saved": True, "test": "unknown", "message": str(error)}
+        return {"saved": True, "test": "accepted", "message": ""}
 
     # --- Checks -------------------------------------------------------------------------
 

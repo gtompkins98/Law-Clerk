@@ -19,7 +19,7 @@ from eyecite.models import (
 
 from .documents import Stream
 from .statutes import LANHAM_TO_CODE, check_section
-from .text import sentence_starts
+from .text import name_before, sentence_starts, short_name_before
 
 # Every replacement is one character for one character, so offsets still line up.
 PLAIN = str.maketrans({"–": "-", "—": "-", "‑": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " ", "’": "'"})
@@ -220,10 +220,10 @@ def _collect_full(
             authority.cites.append(cite)
             index[key] = authority
         if authority is None:
-            authority = Authority("case", _case_name(citation), [cite])
+            authority = Authority("case", _case_name(text, citation), [cite])
             authorities.append(authority)
             index[key] = authority
-        authority.name = authority.name or _case_name(citation)
+        authority.name = authority.name or _case_name(text, citation)
         authority.year = authority.year or tail.year
         authority.court = authority.court or tail.court
         previous = (authority, end)
@@ -232,7 +232,10 @@ def _collect_full(
             authority.unverifiable = _why_unverifiable(authority)
 
 
-def _case_name(citation: FullCaseCitation) -> str:
+def _case_name(text: str, citation: FullCaseCitation) -> str:
+    read = name_before(text, citation.span()[0])
+    if read:
+        return read[1]
     # eyecite can run back past a line break into a heading, so keep only the last line.
     plaintiff = (citation.metadata.plaintiff or "").split("\n")[-1].strip(" ,")
     defendant = (citation.metadata.defendant or "").split("\n")[-1]
@@ -298,7 +301,8 @@ def _mentions(
                 last.end = max(last.end, tail.end)  # the second half of a parallel citation
                 last.parenthetical = last.parenthetical or tail.parenthetical
                 continue
-            add(authority, _name_start(text, start, authority.name.split(" v. ")[0]), end, tail)
+            read = name_before(text, start)
+            add(authority, read[0] if read else _name_start(text, start, authority.name.split(" v. ")[0]), end, tail)
         elif isinstance(item, ShortCaseCitation):
             tail = _short_tail(text, item)
             owner = _resolve_short(item, authorities)
@@ -324,9 +328,12 @@ def _mentions(
     return mentions
 
 
-def _name_start(text: str, start: int, first: str) -> int:
-    """Move back over the case name so that it is not read as part of the sentence before."""
-    position = text.rfind(first, max(0, start - 250), start) if first else -1
+def _name_start(text: str, start: int, guess: str) -> int:
+    """Move back over a short name so that it is not read as part of the sentence before."""
+    position = short_name_before(text, start)
+    if position < start and guess and guess.strip(" ,.") in text[position:start]:
+        return position
+    position = text.rfind(guess, max(0, start - 250), start) if guess else -1
     return position if position >= 0 else start
 
 

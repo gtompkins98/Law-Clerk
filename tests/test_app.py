@@ -50,7 +50,7 @@ def test_whole_check(client, court):
         "Phillips v. AWH Corp.": "problem",
         "Smith v. Jones": "problem",
         "Nobody v. Nowhere": "problem",
-        "35 U.S.C. § 101": "clear",
+        "35 U.S.C. § 101": "partial",
     }
     phillips = flags(report, "Phillips v. AWH Corp.")
     assert "define the invention" not in phillips
@@ -235,3 +235,34 @@ def test_without_a_model_a_matched_quotation_shows_its_whole_sentence(client):
     [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
     [result] = phillips["uses"][0]["quote_results"]
     assert result["sentence"] == "It is a rule that the claims of a patent define the invention and its limits."
+
+
+def test_a_case_is_called_clear_only_when_a_model_judged_it(client, monkeypatch):
+    text = (
+        "Claims matter. “[T]he claims of a patent define the invention.” "
+        "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005)."
+    )
+    [without] = finish(client, start(client, text=text))["authorities"]
+    assert without["level"] == "partial"
+    assert "the quotation matches. Whether it supports this statement was not checked" in without["flags"][0]["text"]
+    use_model(client, monkeypatch, [Finding(place=0, verdict="supports", reason="Yes.", passage="")])
+    [judged] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
+    assert judged["level"] == "clear"
+
+
+def test_saving_a_key_tests_it(client, monkeypatch):
+    def save(service, key):
+        return client.put("/api/keys", json={"service": service, "key": key})
+
+    assert save("courtlistener", "good").json()["test"] == "accepted"
+    assert save("courtlistener", "bad").json()["test"] == "refused"
+    assert save("google", "fine").json()["test"] == "accepted"
+    for error, result in ((ModelAccessError("No."), "refused"), (ModelError("Down."), "unknown")):
+
+        def refuse(provider, key, error=error):
+            raise error
+
+        monkeypatch.setattr(app_module, "test_key", refuse)
+        assert save("google", "odd").json() == {"saved": True, "test": result, "message": str(error)}
+    assert save("google", "two words").status_code == 400
+    assert save("google", "").json() == {"saved": False}

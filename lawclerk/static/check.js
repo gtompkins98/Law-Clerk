@@ -10,6 +10,7 @@ const LEVELS = [
   ["problem", "Fix or confirm"],
   ["look", "Take a look"],
   ["unchecked", "Not checked"],
+  ["partial", "Support not checked"],
   ["clear", "No issues"],
   ["pending", "Still checking"],
 ];
@@ -73,8 +74,8 @@ function drawSource({ authority, use, flags, level }) {
   const name = statute ? authority.cites[0]
     : short ? `${use.cite} (${[authority.name, authority.cites[0]].filter(Boolean).join(", ")})` : use.cite;
   const url = authority.case && authority.case.url;
-  // The verdict has its own line, and the summary is about the case as a whole.
-  const shownFlags = flags.filter((flag) => !["support", "summary"].includes(flag.topic));
+  // The verdict has its own line.
+  const shownFlags = flags.filter((flag) => flag.topic !== "support");
   return el("div", { class: "source" },
     el("div", { class: "top" }, el("p", { class: "name" }, name), tag(level)),
     flagList(shownFlags),
@@ -104,9 +105,9 @@ function drawPassage(authority, use) {
       el("p", { class: "label" }, `Where the quoted words appear${pageOf(result.page)}`),
       el("blockquote", { class: "passage" }, result.sentence)]);
   }
-  if (!use.proposition) return [el("p", { class: "label" }, "Cited inside another citation, so only its existence was checked.")];
+  if (!use.proposition) return [];
   if (authority.ai === "failed") return [];
-  return [el("p", { class: "label" }, "No supporting passage was looked for. Check the brief again with an AI model to get one.")];
+  return [el("p", { class: "label" }, "To get the best supporting passage, check the brief again with an AI model.")];
 }
 
 function drawStatement(group) {
@@ -147,7 +148,7 @@ function drawAuthority(authority, index) {
       ...(use.quote_results || []).map(drawQuote))));
   details.addEventListener("toggle", () => (details.open ? open.add(index) : open.delete(index)));
   const url = authority.case && authority.case.url;
-  const flags = authority.flags.map((flag) =>
+  const flags = authority.flags.filter((flag) => flag.topic !== "summary").map((flag) =>
     flag.use == null ? flag : { ...flag, text: `${authority.uses[flag.use].where}: ${flag.text}` });
   return el("article", { class: "authority" },
     el("div", { class: "top" }, el("h3", {}, ...title), tag(authority.level)),

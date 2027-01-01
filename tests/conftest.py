@@ -79,6 +79,8 @@ class FakeCourtListener:
                 )
                 offset += len(line) + 1
             return httpx.Response(200, json=rows)
+        if "/courts/" in request.url.path:
+            return httpx.Response(200, json={"id": "scotus"})
         number = re.search(r"opinions/(\d+)/", request.url.path)
         assert number
         return httpx.Response(200, content=json.dumps(OPINIONS[number.group(1)]))
@@ -90,6 +92,7 @@ def court(monkeypatch):
     monkeypatch.setattr(
         app_module, "CourtListener", lambda token: CourtListener(token, transport=httpx.MockTransport(fake))
     )
+    monkeypatch.setattr(app_module, "test_key", lambda provider, key: None)
     return fake
 
 
@@ -104,4 +107,5 @@ def client(config, court):
     app = create_app(config, SqliteStore(config.data_dir / "test.db"))
     with TestClient(app) as client:
         client.put("/api/keys", json={"service": "courtlistener", "key": "good"})
+        court.requests.clear()  # saving the token tests it
         yield client

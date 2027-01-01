@@ -2,7 +2,7 @@
 {% block title %}Settings · Law Clerk{% endblock %}
 {% block main %}
 <h1>Settings</h1>
-<p>Keys are encrypted before they are stored and are never shown again.</p>
+<p>Keys are encrypted before they are stored and are never shown again. Each key is tested when you save it.</p>
 {% macro key(service, name, link, about) %}
 <form class="panel key" data-service="{{ service }}">
   <label for="key-{{ service }}">{{ name }}</label>

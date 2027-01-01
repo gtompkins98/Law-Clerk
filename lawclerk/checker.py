@@ -93,7 +93,7 @@ class Checker:
         except RateLimited as error:
             return {"status": "waiting", "until": error.until.astimezone(UTC).isoformat(), "message": str(error)}
         except (CourtListenerAccessError, ModelAccessError) as error:
-            return {"status": "paused", "message": f"{error} Update it in Settings, then resume."}
+            return {"status": "paused", "message": f"{error} Check your key in Settings, then resume."}
         return {"status": "done", "message": "", "finished": datetime.now(UTC).isoformat()}
 
     # --- Does the case exist? -------------------------------------------------------
@@ -251,7 +251,8 @@ class Checker:
 
 # --- What to tell the reader -----------------------------------------------------------
 
-LEVELS = ["problem", "look", "unchecked", "clear"]
+# "partial" means that nothing is wrong so far, but support for the brief's point was not judged.
+LEVELS = ["problem", "look", "unchecked", "partial", "clear"]
 
 
 def assess(record: Record) -> Record:
@@ -271,7 +272,7 @@ def assess(record: Record) -> Record:
         elif status == "unchecked":
             flag("unchecked", record["section_note"])
         else:
-            flag("clear", "This section exists. What it says was not compared with the brief.")
+            flag("partial", "This section exists. What it says was not compared with the brief.")
     elif record["unverifiable"]:
         flag("unchecked", record["unverifiable"])
     elif record.get("found") == "not_found":
@@ -285,20 +286,28 @@ def assess(record: Record) -> Record:
     elif record.get("found") == "found":
         _assess_case(record, flag)
 
-    if record.get("found") == "found" and record["text"] == "done" and not flags:
-        matched = sum(len(use.get("quote_results", [])) for use in record["uses"])
-        quotations = {0: "No quotations to compare.", 1: "Its quotation matches."}
-        flag(
-            "clear", f"The case exists. {quotations.get(matched, f'All {matched} quotations match.')}", topic="summary"
-        )
+    if record.get("found") == "found" and record["text"] == "done" and record["ai"] != "pending":
+        for number, use in enumerate(record["uses"]):
+            if not use.get("finding"):
+                flag("partial", _without_ai(use), number, "summary")
 
     pending = "pending" in (record["lookup"], record["text"], record["ai"])
-    level = min((f["level"] for f in flags), key=LEVELS.index, default="clear")
+    # A case judged everywhere it supports a point is not held back by a passing mention.
+    counted = [f for f in flags if f["topic"] != "summary" or record["ai"] != "done"]
+    level = min((f["level"] for f in counted), key=LEVELS.index, default="clear")
     return record | {
         "flags": flags,
         "level": "pending" if pending and level != "problem" else level,
         "pending": pending,
     }
+
+
+def _without_ai(use: Record) -> str:
+    results = use.get("quote_results", [])
+    if results and all(result["status"] in ("exact", "altered") for result in results):
+        matched = "the quotation matches" if len(results) == 1 else "the quotations match"
+        return f"The case exists and {matched}. Whether it supports this statement was not checked."
+    return "The case exists. Whether it supports this statement was not checked."
 
 
 VERDICT_FLAGS = {
