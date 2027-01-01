@@ -7,7 +7,7 @@ from docx.shared import Inches
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen.canvas import Canvas
 
-from lawclerk.documents import DocumentError, read_document
+from lawclerk.documents import DocumentError, _join_pages, read_document
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 
@@ -91,3 +91,9 @@ def test_unreadable_files_are_explained(name, data):
 def test_scanned_pdf_is_explained():
     with pytest.raises(DocumentError, match="scan"):
         read_document("a.pdf", pdf([["1"], ["2"]]))
+
+
+def test_a_rule_broken_across_pdf_lines_stays_together():
+    long = "The defendant never answered the complaint and so lost its chance to plead any claim"
+    stream = _join_pages([[long, "It is barred by Fed. R. Civ.", "P. 13(a) even though no pleading was served.", long]])
+    assert "Fed. R. Civ. P. 13(a) even though" in stream.text

@@ -11,7 +11,20 @@ from lawclerk.models import MODELS, ModelAccessError, ModelError, ask
 from lawclerk.models import test_key as check_key
 from lawclerk.support import Findings
 
-ANSWER = {"findings": [{"place": 0, "verdict": "supports", "reason": "Yes.", "passage": ""}]}
+ANSWER = {
+    "findings": [
+        {
+            "place": 0,
+            "use": "relied_on",
+            "verdict": "supports",
+            "reason": "Yes.",
+            "parenthetical": "none",
+            "parenthetical_reason": "",
+            "passage": "",
+            "passage_speaker": "this_court",
+        }
+    ]
+}
 
 
 @pytest.fixture

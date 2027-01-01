@@ -69,3 +69,52 @@ def test_pages_in_pin():
 )
 def test_compare_names(cited, actual, expected):
     assert compare_names(cited, actual) == expected
+
+
+OPINION = OpinionText(
+    "010",
+    "By failing to raise it in a timely answer, Acme is foreclosed from raising it in any subsequent proceeding — "
+    "including the inquest now under review. The rest follows.",
+    [(40, "160")],
+)
+
+
+@pytest.mark.parametrize(
+    "quote, changes",
+    [
+        # Only the real slip shows, not the bracketed change or the typed dashes.
+        (
+            "By failing to raise [the counterclaim] in a timely answer, Acme is foreclosed from raising it in any "
+            "subsequent proceeding--including the request now under review.",
+            [("quote", "request"), ("source", "inquest")],
+        ),
+        (
+            "By fail[ure] to raise it in a timely answer, Acme is . . . foreclosed from raising it in any later "
+            "proceeding",
+            [("quote", "later"), ("source", "subsequent")],
+        ),
+    ],
+)
+def test_marked_changes_and_dashes_are_not_errors(quote, changes):
+    found = find_quote(quote, [OPINION])
+    assert found.status == "close"
+    assert [run for run in found.diff if run[0] in ("quote", "source")] == changes
+
+
+def test_bracket_and_dash_alone_still_match():
+    quote = "raising [the claim] in any subsequent proceeding--including the inquest"
+    assert find_quote(quote, [OPINION]).status == "altered"
+
+
+def test_text_above_the_first_page_mark_is_on_the_page_before():
+    assert OPINION.page_at(0) == "159" and OPINION.page_at(50) == "160"
+    assert OpinionText("010", "No marks.", []).page_at(3) is None
+
+
+def test_other_page_and_paragraph_marks():
+    found = parse_opinion(
+        "010",
+        '<div class="num"><span class="num">12</span><p>The claim <a class="page-number" data-label="411">*411</a>'
+        " was compulsory.</p></div>",
+    )
+    assert " ".join(found.text.split()) == "The claim was compulsory." and found.pages[0][1] == "411"

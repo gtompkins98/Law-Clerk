@@ -73,6 +73,7 @@ class Use:
     group: str = ""
     order: int = 0
     writing: str = ""  # "dissent", "concurr" or "plurality" when the brief says so
+    parenthetical: str = ""
 
 
 @dataclass
@@ -478,7 +479,7 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         end = min((s for s in starts if s > offset), default=len(text))
         return begin, end
 
-    shared: tuple[str, str, _Group] | None = None
+    shared: tuple[str, int, int, _Group] | None = None
     for position, mention in enumerate(outer):
         before = outer[position - 1] if position else None
         begin, finish = sentence_of(mention.start)
@@ -488,7 +489,7 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         if before and shared and SIGNALS_ONLY.fullmatch(gap) and not opens_sentence:
             # "A; B. See also C." all support the same sentence. Only the first is
             # credited with the quotation, since the brief quotes one source.
-            proposition, context, group = shared
+            proposition, earlier, lead_end, group = shared
             group.end = mention.end
             own = []
         else:
@@ -522,8 +523,9 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             group.end = max(mention.end, lead_end)
             groups.append(group)
             earlier = max(0, original.rfind("\n", 0, max(lead_start - 1, 0)) + 1, lead_start - 500)
-            context = _clean(original[earlier : min(lead_end + 250, len(original))])
-        shared = (proposition, context, group)
+        shared = (proposition, earlier, lead_end, group)
+        # How a brief uses a case, such as to distinguish it, is often said just after the citation.
+        context = _clean(original[earlier : max(lead_end, mention.end) + 600])
         # Quotations in the citation's own parenthetical belong to it too.
         inside = [q for q in quotes if mention.start < q.start and q.end <= mention.end and not q.block]
         own = own + [q for q in inside if q.start not in claimed]
@@ -568,8 +570,6 @@ def _add_use(
     stream: Stream, original: str, mention: _Mention, proposition: str, context: str, quotes: list[str], group: _Group
 ) -> None:
     writing = OTHER_WRITING.search(mention.parenthetical[:80]) if mention.parenthetical else None
-    if mention.parenthetical and proposition:
-        proposition = f"{proposition} ({_clean(mention.parenthetical)})"
     mention.authority.uses.append(
         Use(
             stream.label_at(mention.start),
@@ -582,6 +582,7 @@ def _add_use(
             group.key,
             mention.start,
             writing.group(1).lower() if writing else "",
+            _clean(mention.parenthetical),
         )
     )
 

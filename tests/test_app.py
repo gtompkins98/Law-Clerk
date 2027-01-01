@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from lawclerk import app as app_module
 from lawclerk import support
 from lawclerk.app import create_app
+from lawclerk.checker import assess
 from lawclerk.config import Config, from_environment
 from lawclerk.models import ModelAccessError, ModelError
 from lawclerk.store import SqliteStore
@@ -86,6 +87,11 @@ def test_bad_token_pauses_with_an_explanation(client):
     assert report["status"] == "paused" and "token" in report["message"]
 
 
+def finding(**given):
+    usual = {"use": "relied_on", "parenthetical": "none", "parenthetical_reason": "", "passage_speaker": "this_court"}
+    return Finding(**usual | given)
+
+
 def use_model(client, monkeypatch, answer):
     client.put("/api/keys", json={"service": "anthropic", "key": "secret"})
     seen = []
@@ -106,9 +112,9 @@ def test_ai_review(client, monkeypatch):
         client,
         monkeypatch,
         [
-            Finding(place=0, verdict="supports", reason="Yes.", passage=real),
-            Finding(place=1, verdict="does_not", reason="No.", passage="The court never wrote these particular words."),
-            Finding(place=7, verdict="supports", reason="Not a real place.", passage=""),
+            finding(place=0, verdict="supports", reason="Yes.", passage=real),
+            finding(place=1, verdict="does_not", reason="No.", passage="The court never wrote these particular words."),
+            finding(place=7, verdict="supports", reason="Not a real place.", passage=""),
         ],
     )
     report = finish(client, start(client, "claude-opus-5-6"))
@@ -222,12 +228,12 @@ def test_settings_has_a_way_back_to_checking(client):
 
 def test_passage_shown_is_the_opinions_text_even_if_the_model_slips(client, monkeypatch):
     slip = "Words carry their usual and customary meaning to a skilled reader."
-    use_model(client, monkeypatch, [Finding(place=1, verdict="supports", reason="Yes.", passage=slip)])
+    use_model(client, monkeypatch, [finding(place=1, verdict="supports", reason="Yes.", passage=slip)])
     report = finish(client, start(client, "claude-opus-5-6"))
     [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
-    finding = phillips["uses"][1]["finding"]
-    assert "ordinary and customary meaning to a skilled reader" in finding["passage"]
-    assert "usual" not in finding["passage"] and "passage_failed" not in finding
+    judged = phillips["uses"][1]["finding"]
+    assert "ordinary and customary meaning to a skilled reader" in judged["passage"]
+    assert "usual" not in judged["passage"] and "passage_failed" not in judged
 
 
 def test_without_a_model_a_matched_quotation_shows_its_whole_sentence(client):
@@ -245,7 +251,7 @@ def test_a_case_is_called_clear_only_when_a_model_judged_it(client, monkeypatch)
     [without] = finish(client, start(client, text=text))["authorities"]
     assert without["level"] == "partial"
     assert "the quotation matches. Whether it supports this statement was not checked" in without["flags"][0]["text"]
-    use_model(client, monkeypatch, [Finding(place=0, verdict="supports", reason="Yes.", passage="")])
+    use_model(client, monkeypatch, [finding(place=0, verdict="supports", reason="Yes.", passage="")])
     [judged] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
     assert judged["level"] == "clear"
 
@@ -266,3 +272,66 @@ def test_saving_a_key_tests_it(client, monkeypatch):
         assert save("google", "odd").json() == {"saved": True, "test": result, "message": str(error)}
     assert save("google", "two words").status_code == 400
     assert save("google", "").json() == {"saved": False}
+
+
+DISTINGUISHED = (
+    "The marks differ. Defendants insist that strength never matters, citing authority on very different facts. "
+    "Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492, 495 (2d Cir. 1961) (listing strength as a factor). "
+    "Here, by contrast, strength is conceded."
+)
+
+
+def test_the_model_sees_the_parenthetical_and_what_follows_the_citation(client, monkeypatch):
+    seen = use_model(client, monkeypatch, [])
+    finish(client, start(client, "claude-opus-5-6", DISTINGUISHED))
+    [(_, prompt)] = seen
+    assert "<parenthetical>listing strength as a factor</parenthetical>" in prompt
+    assert "citing authority on very different facts.</statement>" in prompt
+    assert "Here, by contrast, strength is conceded." in prompt
+
+
+@pytest.mark.parametrize(
+    "use, verdict, parenthetical, level, text",
+    [
+        ("distinguished", "supports", "accurate", "clear", None),
+        ("distinguished", "does_not", "accurate", "problem", "may not differ in the way the brief says"),
+        ("others_argument", "does_not", "accurate", "clear", None),
+        ("others_argument", "partly", "inaccurate", "problem", "parenthetical may not describe"),
+        ("relied_on", "supports", "partly", "look", "parenthetical may overstate"),
+        ("relied_on", "partly", "none", "look", "only part of this point"),
+        ("contrary", "supports", "none", "clear", None),
+        ("described", "does_not", "none", "problem", "may not describe this case accurately"),
+        ("described", "unclear", "none", "look", "could not tell"),
+    ],
+)
+def test_a_finding_is_read_in_light_of_how_the_case_is_used(
+    client, monkeypatch, use, verdict, parenthetical, level, text
+):
+    answer = finding(place=0, use=use, verdict=verdict, reason="Why.", parenthetical=parenthetical, passage="")
+    use_model(client, monkeypatch, [answer])
+    [case] = finish(client, start(client, "claude-opus-5-6", DISTINGUISHED))["authorities"]
+    assert case["level"] == level
+    assert [text in flag["text"] for flag in case["flags"]] == ([True] if text else [])
+
+
+def test_a_check_made_before_uses_were_recorded_still_opens():
+    old = {"verdict": "partly", "reason": "Why.", "passage": ""}
+    record = {
+        "kind": "case", "unverifiable": "", "found": "found", "lookup": "done", "text": "done", "ai": "done",
+        "case": {"name": "A v. B", "date": "2001-01-01"}, "name_match": "same", "year": "2001",
+        "split_cites": False, "missing_cites": [], "uses": [{"finding": old}],
+    }  # fmt: skip
+    assert [flag["text"] for flag in assess(record)["flags"]] == ["The case may support only part of this point."]
+
+
+def test_comments_are_sorted_by_kind(client, monkeypatch):
+    text = (
+        "Strength matters. “The strength of the product is one factor.” "
+        "Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492, 495 (2d Cir. 1962)."
+    )
+    use_model(client, monkeypatch, [finding(place=0, verdict="partly", reason="Why.", passage="")])
+    [case] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
+    kinds = {flag["kind"]: flag["text"] for flag in case["flags"]}
+    assert "only part of this point" in kinds["substance"]
+    assert "The brief has “product” where the opinion has “mark”." in kinds["quotations"]
+    assert "dated 1961" in kinds["citation"]

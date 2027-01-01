@@ -47,7 +47,7 @@ button.plain { background: none; color: var(--accent); padding: .25rem; font-wei
 .checks a { overflow-wrap: anywhere; }
 .checks .meta { margin: 0; flex: 1; }
 
-#views + .filters { margin-top: .5rem; }
+.filters + .filters { margin-top: .5rem; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0 .5rem; }
 .filters button { background: var(--field); color: var(--ink); font-weight: 400; }
 .filters button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
@@ -60,6 +60,8 @@ blockquote { margin: 0; }
 .source .name { font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .source .label { color: var(--soft); font-size: .9rem; margin-top: .6rem; }
 .source .flags { margin-top: .3rem; }
+.kind { margin-top: .9rem; }
+.kind h3, .kind h4 { font: 600 .95rem/1.4 system-ui, sans-serif; margin: 0; }
 .authority { border-top: 1px solid var(--line); padding: 1.1rem 0; }
 .authority > h3 { font: 600 1.1rem/1.35 var(--serif); margin: 0; overflow-wrap: anywhere; }
 .authority .cite { font-weight: 400; }

@@ -19,6 +19,8 @@ from lxml import etree
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from .text import is_abbreviation
+
 MAX_XML_BYTES = 60_000_000
 MAX_PAGES = 400
 
@@ -261,6 +263,8 @@ def _join_pages(pages: list[list[str]]) -> Stream:
                 if not _real_hyphen(previous, line, whole, words):
                     parts[-1] = previous[:-1]
                     offset -= 1
+            elif _runs_on(previous, line):
+                separator = " "
             elif len(previous) < width * 0.75 and re.search(r"[.?!:;][\"”’)]*\s*$|\d$", previous):
                 separator = "\n"
             else:
@@ -273,6 +277,15 @@ def _join_pages(pages: list[list[str]]) -> Stream:
         parts.append(line)
         offset += len(line)
     return Stream("".join(parts), marks)
+
+
+def _runs_on(previous: str, line: str) -> bool:
+    """Does a line break fall inside something like "Fed. R. Civ. / P. 13(a)" or "35 U.S.C. / § 101"?"""
+    last = previous.split()[-1] if previous.split() else ""
+    if not last.endswith(".") or not is_abbreviation(last):
+        return False
+    # "2. Heading" starts a new line, but "13(a)" and "P. 13" carry on.
+    return bool(re.match(r"(?:[A-Z][a-z]*\.\s*){0,3}(?:§|\d+(?![\d.]))", line))
 
 
 def _real_hyphen(previous: str, line: str, whole: str, words: set[str]) -> bool:
