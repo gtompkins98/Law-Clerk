@@ -14,6 +14,11 @@ Upload a Word, PDF or text brief. For each authority the report says:
   opinion, and the app confirms that the quoted passage is really there.
 - **Whether a statute section exists** in the Patent Act or the Lanham Act.
 
+The report goes statement by statement. It prints each statement the brief supports with a citation,
+exactly as the brief has it, then the passage from each cited opinion that best supports it. An AI
+model picks that passage and the text shown is always the opinion's own. Without a model, the report
+can show a passage only where the brief quotes the opinion. Statutes get no passage.
+
 It does not say whether a case is still good law. It cannot look up Westlaw or Lexis numbers, U.S.P.Q.
 citations, or PTAB and TTAB decisions, and it marks them "Not checked". It does not compare the court
 named in a citation with the deciding court.

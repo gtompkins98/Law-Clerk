@@ -249,15 +249,18 @@ def _join_pages(pages: list[list[str]]) -> Stream:
     width = statistics.median([len(line) for _, line in kept]) if kept else 0
     parts: list[str] = []
     marks: list[tuple[int, str]] = []
+    whole = "\n".join(line for _, line in kept).lower()
+    words = set(re.findall(r"[a-z]+", re.sub(r"[a-z]+-\n[a-z]+", " ", whole)))
     offset = 0
     page = 0
     for number, line in kept:
         if parts:
             previous = parts[-1]
             if previous.endswith("-") and re.search(r"[a-z]-$", previous) and line[:1].islower():
-                # Keep the hyphen but close the gap. Quote matching ignores hyphens, so this
-                # is right for both "inven-tion" and "well-known".
                 separator = ""
+                if not _real_hyphen(previous, line, whole, words):
+                    parts[-1] = previous[:-1]
+                    offset -= 1
             elif len(previous) < width * 0.75 and re.search(r"[.?!:;][\"”’)]*\s*$|\d$", previous):
                 separator = "\n"
             else:
@@ -270,6 +273,18 @@ def _join_pages(pages: list[list[str]]) -> Stream:
         parts.append(line)
         offset += len(line)
     return Stream("".join(parts), marks)
+
+
+def _real_hyphen(previous: str, line: str, whole: str, words: set[str]) -> bool:
+    """Tell "well-known" from "inven-tion" when a line ends in a hyphen, using the rest of the brief."""
+    first = re.search(r"([a-z]+)-$", previous.lower())
+    second = re.match(r"[a-z]+", line.lower())
+    if not first or not second:
+        return True
+    left, right = first.group(1), second.group()
+    if left + right in words:
+        return False
+    return f"{left}-{right}" in whole or (left in words and right in words)
 
 
 def _has_line_numbers(lines: list[str]) -> bool:

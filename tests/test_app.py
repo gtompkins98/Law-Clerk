@@ -218,3 +218,20 @@ def test_local_mode_refuses_to_run_on_cloud_run(monkeypatch):
 
 def test_settings_has_a_way_back_to_checking(client):
     assert '<a href="/" >Check citations</a>' in client.get("/settings").text
+
+
+def test_passage_shown_is_the_opinions_text_even_if_the_model_slips(client, monkeypatch):
+    slip = "Words carry their usual and customary meaning to a skilled reader."
+    use_model(client, monkeypatch, [Finding(place=1, verdict="supports", reason="Yes.", passage=slip)])
+    report = finish(client, start(client, "claude-opus-5-6"))
+    [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
+    finding = phillips["uses"][1]["finding"]
+    assert "ordinary and customary meaning to a skilled reader" in finding["passage"]
+    assert "usual" not in finding["passage"] and "passage_failed" not in finding
+
+
+def test_without_a_model_a_matched_quotation_shows_its_whole_sentence(client):
+    report = finish(client, start(client))
+    [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
+    [result] = phillips["uses"][0]["quote_results"]
+    assert result["sentence"] == "It is a rule that the claims of a patent define the invention and its limits."

@@ -15,6 +15,8 @@ from difflib import SequenceMatcher
 from lxml import html as lxml_html
 from rapidfuzz import fuzz
 
+from .text import sentence_starts
+
 WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 ELLIPSIS = re.compile(r"(?:\[\s*)?(?:…|(?:\.\s*){3,4}|\*\s*\*\s*\*)(?:\s*\])?")
 MAX_BRACKET_WORDS = 12
@@ -63,6 +65,7 @@ class QuoteResult:
     page_end: str | None = None
     kind: str = ""
     diff: list[tuple[str, str]] | None = None
+    sentence: str = ""  # the passage with the rest of its sentence
 
 
 def _normal(word: str) -> str:
@@ -237,6 +240,7 @@ def find_quote(quote: str, opinions: list[OpinionText]) -> QuoteResult:
                 opinion.page_at(start),
                 opinion.page_at(end - 1),
                 opinion.kind,
+                sentence=_whole_sentence(opinion.text, start, end),
             )
 
     needle = " ".join(value for kind, value in tokens if value)
@@ -257,8 +261,23 @@ def find_quote(quote: str, opinions: list[OpinionText]) -> QuoteResult:
     start, end = opinion.words[first][1], opinion.words[last][2]
     passage = " ".join(opinion.text[start:end].split())
     return QuoteResult(
-        "close", passage, opinion.page_at(start), opinion.page_at(end - 1), opinion.kind, word_diff(quote, passage)
+        "close",
+        passage,
+        opinion.page_at(start),
+        opinion.page_at(end - 1),
+        opinion.kind,
+        word_diff(quote, passage),
+        _whole_sentence(opinion.text, start, end),
     )
+
+
+def _whole_sentence(text: str, start: int, end: int) -> str:
+    low, high = max(0, start - 800), min(len(text), end + 800)
+    window = text[low:high]
+    starts = sentence_starts(window, [])
+    begin = max((s for s in starts if s <= start - low), default=0)
+    finish = min((s for s in starts if s >= end - low), default=len(window))
+    return " ".join(window[begin:finish].split())
 
 
 def word_diff(quote: str, source: str) -> list[tuple[str, str]]:

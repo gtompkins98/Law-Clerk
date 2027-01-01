@@ -19,6 +19,7 @@ from eyecite.models import (
 
 from .documents import Stream
 from .statutes import LANHAM_TO_CODE, check_section
+from .text import sentence_starts
 
 # Every replacement is one character for one character, so offsets still line up.
 PLAIN = str.maketrans({"–": "-", "—": "-", "‑": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " ", "’": "'"})
@@ -44,14 +45,8 @@ MONTH_DAY = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|
 SIGNALS_ONLY = re.compile(
     r"[\s;,.]*(?:(?:see also|see|accord|cf\.|e\.g\.,?|and|also|citing|quoting|but see|&)[\s,]*)*", re.I
 )
+TRAILING_SIGNAL = re.compile(r"(?:[,;]?\s+(?:see,?|see also,?|accord|cf\.|e\.g\.,?|citing|quoting))+\s*$", re.I)
 OTHER_WRITING = re.compile(r"\b(dissent|concurr|plurality)", re.I)
-
-ABBREVIATIONS = {
-    *"v vs inc corp co ltd llc cir no nos fed mr mrs ms dr eg ie cf id art sec et al app dist ct".split(),
-    *"supp rev stat reg cl pub pat jr sr st ed eds pp p n nn fig figs ex exs op slip cert ann const".split(),
-    *"amend appx d j jj c s u f e g i assn bros mfg intl elec elecs sys tech techs labs prods indus".split(),
-    *"ins am nat natl univ dept govt assoc assocs ctr comm commn see also jan feb mar apr aug sept oct nov dec".split(),
-}
 
 
 @dataclass
@@ -72,6 +67,11 @@ class Use:
     proposition: str
     context: str
     quotes: list[str]
+    # The brief's own words, unaltered, that the citation is offered to support.
+    statement: str = ""
+    # Citations that support the same statement share a group. Groups sort in reading order.
+    group: str = ""
+    order: int = 0
     writing: str = ""  # "dissent", "concurr" or "plurality" when the brief says so
 
 
@@ -97,6 +97,14 @@ class Extraction:
 
 
 @dataclass
+class _Group:
+    key: str
+    statement: str
+    start: int
+    end: int
+
+
+@dataclass
 class _Mention:
     authority: Authority
     start: int
@@ -119,9 +127,9 @@ def extract(streams: list[Stream]) -> Extraction:
         _collect_full(plain, found, authorities, index)
 
     result = Extraction(authorities, [], [])
-    for stream, plain, found in parsed:
+    for number, (stream, plain, found) in enumerate(parsed):
         mentions = _mentions(stream, plain, found, authorities, index, result)
-        _attach(stream, plain, mentions, result)
+        _attach(number, stream, plain, mentions, result)
     return result
 
 
@@ -447,37 +455,23 @@ def find_quotes(text: str, blocks: list[tuple[int, int]]) -> list[Quote]:
     return sorted(quotes, key=lambda q: q.start)
 
 
-def _sentence_starts(text: str, protected: list[tuple[int, int]]) -> list[int]:
-    starts = [0]
-    for match in re.finditer(r"([.?!])([\"”’)\]]*)\s+(?=[\"“‘(\[]?[A-Z0-9])|\n", text):
-        if match.group() != "\n":
-            if any(a <= match.start() < b - 1 for a, b in protected):
-                continue
-            if match.group(1) == "." and not match.group(2):
-                word = re.search(r"([\w.']+)$", text[max(0, match.start() - 20) : match.start()])
-                bare = re.sub(r"[.']", "", word.group(1)).lower() if word else ""
-                if bare in ABBREVIATIONS:
-                    continue
-        starts.append(match.end())
-    return starts
-
-
-def _attach(stream: Stream, text: str, mentions: list[_Mention], result: Extraction) -> None:
+def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], result: Extraction) -> None:
     original = stream.text
     quotes = find_quotes(original, stream.block_quotes)
     body = [m for m in mentions if not m.table]
     # Statutes do not divide a sentence: "Under § 101, X. Alice, 573 U.S. at 217."
     outer = [m for m in body if not m.nested and m.authority.kind != "statute"]
     protected = [(q.start, q.end) for q in quotes] + [(m.start, m.end) for m in outer]
-    starts = _sentence_starts(text, protected)
+    starts = sentence_starts(text, protected)
     claimed: set[int] = set()
+    groups: list[_Group] = []
 
     def sentence_of(offset: int) -> tuple[int, int]:
         begin = max(s for s in starts if s <= offset)
         end = min((s for s in starts if s > offset), default=len(text))
         return begin, end
 
-    shared: tuple[str, str, list[Quote], int] | None = None
+    shared: tuple[str, str, _Group] | None = None
     for position, mention in enumerate(outer):
         before = outer[position - 1] if position else None
         begin, finish = sentence_of(mention.start)
@@ -487,7 +481,9 @@ def _attach(stream: Stream, text: str, mentions: list[_Mention], result: Extract
         if before and shared and SIGNALS_ONLY.fullmatch(gap) and not opens_sentence:
             # "A; B. See also C." all support the same sentence. Only the first is
             # credited with the quotation, since the brief quotes one source.
-            proposition, context, own = shared[0], shared[1], []
+            proposition, context, group = shared
+            group.end = mention.end
+            own = []
         else:
             lead = text[max(begin, before.end if before else 0) : mention.start]
             lead_start = mention.start - len(lead)
@@ -514,22 +510,43 @@ def _attach(stream: Stream, text: str, mentions: list[_Mention], result: Extract
             middle = lead_start <= mention.end <= lead_end and lead_end > mention.end
             if middle:
                 lead_start = min(lead_start, begin if signal_only < 3 else lead_start)
-            proposition = _clean(original[lead_start:lead_end])
+            proposition = _clean(TRAILING_SIGNAL.sub("", original[lead_start:lead_end]))
+            group = _Group(f"{number:04}:{lead_start:08}", proposition, min(lead_start, mention.start), mention.end)
+            group.end = max(mention.end, lead_end)
+            groups.append(group)
             earlier = max(0, original.rfind("\n", 0, max(lead_start - 1, 0)) + 1, lead_start - 500)
             context = _clean(original[earlier : min(lead_end + 250, len(original))])
-        shared = (proposition, context, own, mention.end)
+        shared = (proposition, context, group)
         # Quotations in the citation's own parenthetical belong to it too.
         inside = [q for q in quotes if mention.start < q.start and q.end <= mention.end and not q.block]
         own = own + [q for q in inside if q.start not in claimed]
         claimed.update(q.start for q in own)
-        _add_use(stream, original, mention, proposition, context, [_clean(q.text) for q in own])
+        _add_use(stream, original, mention, proposition, context, [_clean(q.text) for q in own], group)
 
     for mention in body:
-        if mention.authority.kind == "statute":
+        if mention.authority.kind != "statute" and not mention.nested:
+            continue
+        home = next((g for g in groups if g.start <= mention.start <= g.end), None)
+        if home is None:
             begin, finish = sentence_of(mention.start)
-            _add_use(stream, original, mention, _clean(original[begin:finish]), "", [])
-        elif mention.nested:
-            _add_use(stream, original, mention, "", "", [])
+            # What the sentence says apart from its citations.
+            others = "".join(
+                char
+                for at, char in enumerate(original[begin:finish], begin)
+                if not any(m.start <= at < m.end for m in body)
+            )
+            if len(re.findall(r"\w+", SIGNAL_WORDS.sub("", others))) < 3 and begin:
+                # The citation is its own sentence, so it supports the one before it.
+                home = next((g for g in groups if g.start < begin <= g.end + 3), None)
+                begin = max((s for s in starts if s < begin), default=0)
+                statement = _clean(original[begin : sentence_of(begin)[1]])
+            else:
+                statement = _clean(original[begin:finish])
+            if home is None:
+                home = _Group(f"{number:04}:{begin:08}", statement, begin, finish)
+                groups.append(home)
+        proposition = home.statement if mention.authority.kind == "statute" else ""
+        _add_use(stream, original, mention, proposition, "", [], home)
 
     names = " ".join(a.name.lower() for a in result.authorities)
     for quote in quotes:
@@ -541,7 +558,7 @@ def _attach(stream: Stream, text: str, mentions: list[_Mention], result: Extract
 
 
 def _add_use(
-    stream: Stream, original: str, mention: _Mention, proposition: str, context: str, quotes: list[str]
+    stream: Stream, original: str, mention: _Mention, proposition: str, context: str, quotes: list[str], group: _Group
 ) -> None:
     writing = OTHER_WRITING.search(mention.parenthetical[:80]) if mention.parenthetical else None
     if mention.parenthetical and proposition:
@@ -554,6 +571,9 @@ def _add_use(
             proposition,
             context,
             quotes,
+            group.statement,
+            group.key,
+            mention.start,
             writing.group(1).lower() if writing else "",
         )
     )

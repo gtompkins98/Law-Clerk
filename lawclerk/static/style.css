@@ -47,13 +47,23 @@ button.plain { background: none; color: var(--accent); padding: .25rem; font-wei
 .checks a { overflow-wrap: anywhere; }
 .checks .meta { margin: 0; flex: 1; }
 
+#views + .filters { margin-top: .5rem; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0 .5rem; }
 .filters button { background: var(--field); color: var(--ink); font-weight: 400; }
 .filters button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
+.statement { border-top: 1px solid var(--line); padding: 1.25rem 0; }
+.statement > .meta { margin: 0 0 .25rem; }
+blockquote { margin: 0; }
+.statement > .said { font: 1.15rem/1.5 var(--serif); }
+.source { margin: 1rem 0 0 1.25rem; }
+.source p { margin: .3rem 0; }
+.source .name { font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.source .label { color: var(--soft); font-size: .9rem; margin-top: .6rem; }
+.source .flags { margin-top: .3rem; }
 .authority { border-top: 1px solid var(--line); padding: 1.1rem 0; }
 .authority > h3 { font: 600 1.1rem/1.35 var(--serif); margin: 0; overflow-wrap: anywhere; }
 .authority .cite { font-weight: 400; }
-.authority .top { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; }
+.top { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; }
 .tag { font-size: .85rem; border-radius: 4px; padding: .1rem .5rem; white-space: nowrap; background: var(--field); color: var(--soft); }
 .tag.problem { background: var(--problem-bg); color: var(--problem); }
 .tag.look { background: var(--look-bg); color: var(--look); }
@@ -75,4 +85,4 @@ ins { color: var(--clear); background: var(--clear-bg); text-decoration: none; b
 .limits { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; color: var(--soft); font-size: .9rem; }
 #extras ul { padding-left: 1.2rem; }
 #extras li { margin: .4rem 0; }
-@media print { .bar, .filters, .notice, summary { display: none !important; } .authority { break-inside: avoid; } }
+@media print { .bar, .filters, .notice, summary { display: none !important; } .source { break-inside: avoid; } }
