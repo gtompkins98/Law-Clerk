@@ -177,3 +177,16 @@ def test_names_leave_out_table_pages_and_words_such_as_distinguishing():
 def test_a_loose_quotation_shows_what_follows_it():
     [item] = listed("He said “the whole deal is over and done with.” Hr’g at page five.").loose_quotes
     assert item["after"] == "Hr’g at page five."
+
+
+@pytest.mark.parametrize(
+    "before, cited",
+    [("Blue Co. v. Red, Inc., 214 Xyz.\n\n", "214 Xyz. 770, 771"), ("Some words that end here.\n\n", "770, 771")],
+)
+def test_the_end_of_a_broken_citation_is_listed(before, cited):
+    found = listed(
+        f"The rule has limits. {before}770, 771 (6th Cir. 2000) (motion denied); "
+        "Law v. Oil Co., 299 F.2d 353, 355 (5th Cir. 1962) (motion granted)."
+    )
+    [broken] = [a for a in found.authorities if a.unverifiable]
+    assert broken.cites[0].startswith(cited) and len(found.authorities) == 2

@@ -523,7 +523,10 @@ def _unread(
     for dated in COURT_YEAR.finditer(text):
         if stream.in_table(dated.start()) or any(a <= dated.start() < b for a, b in covered):
             continue
-        floor = max([0, dated.start() - 300, text.rfind("\n", 0, dated.start()) + 1])
+        line = text.rfind("\n", 0, dated.start()) + 1
+        if line and re.fullmatch(r"[\s\d,*-]*", text[line : dated.start()]):
+            line = text.rfind("\n", 0, line - 1) + 1  # a break fell inside the citation
+        floor = max([0, dated.start() - 300, line])
         floor = max([floor, *(b for _, b in covered if b <= dated.start())])
         window = text[floor : dated.start()]
         end = floor + len(window.rstrip())
@@ -548,6 +551,10 @@ def _unread(
         elif bare:
             start = floor + bare.start()
             item = _by_hand("case", "", bare.group(), UNREAD, authorities, index)
+        elif (pages := re.search(r"(?<!\w)\d{1,5}(?:,\s*\*?[\d-]+)*\s*$", window)) and dated.group("court"):
+            # Only the end of the citation survived. Say so, with whatever there is.
+            start = floor + pages.start()
+            item = _by_hand("case", "", text[start : dated.end()], UNREAD, authorities, index)
         else:
             continue
         spans.append((start, end, item))
