@@ -78,49 +78,40 @@ This mode has no sign-in and keeps its data, including your saved keys, in `.dat
 
 ## Put it on Google Cloud Run
 
-These steps have not been run yet. Set your own values first:
+`deploy.sh` does the work. It runs in Google Cloud Shell, a terminal inside your browser, so nothing is
+installed on your computer. You need a Google Cloud project with billing linked.
+
+1. Open [Cloud Shell](https://shell.cloud.google.com/?show=terminal), signed in as the owner of the project.
+   Choose Authorize if it asks.
+2. Paste this line and press Return:
+
+   ```sh
+   git clone https://github.com/gtompkins98/law-clerk.git && cd law-clerk && ./deploy.sh
+   ```
+
+3. Answer its questions. It asks which project to use, then walks you through creating a Google sign-in ID.
+4. When it prints "Law Clerk is online", open the address, sign in, and add your keys in Settings. Checks and
+   keys saved on your own computer do not move over.
+
+Only the Google account that ran the script can sign in. To change the list, name everyone who should have
+access, including yourself:
 
 ```sh
-PROJECT=your-project-id
-REGION=us-east1
-BUCKET=$PROJECT-law-clerk
-gcloud config set project $PROJECT
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  firestore.googleapis.com secretmanager.googleapis.com
-gcloud firestore databases create --location=$REGION
-gcloud storage buckets create gs://$BUCKET --location=$REGION \
-  --uniform-bucket-level-access --public-access-prevention
-
-gcloud iam service-accounts create law-clerk
-ACCOUNT=law-clerk@$PROJECT.iam.gserviceaccount.com
-gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$ACCOUNT --role=roles/datastore.user
-gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member=serviceAccount:$ACCOUNT \
-  --role=roles/storage.objectUser
-
-python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode(),end="")' |
-  gcloud secrets create encryption-key --data-file=-
-python3 -c 'import secrets;print(secrets.token_urlsafe(48),end="")' |
-  gcloud secrets create session-secret --data-file=-
-for NAME in encryption-key session-secret; do
-  gcloud secrets add-iam-policy-binding $NAME --member=serviceAccount:$ACCOUNT \
-    --role=roles/secretmanager.secretAccessor
-done
+cd ~/law-clerk && EMAILS=you@example.com,colleague@example.com ./deploy.sh
 ```
 
-In the Google Cloud console, create an OAuth client of type "Web application" and copy its client ID.
-Then deploy, listing who may sign in (separate several addresses with commas):
+To put a newer version online:
 
 ```sh
-CLIENT_ID=your-client-id.apps.googleusercontent.com
-EMAILS=you@example.com
-gcloud run deploy law-clerk --source . --region $REGION --service-account $ACCOUNT \
-  --allow-unauthenticated --timeout 900 --memory 1Gi --max-instances 3 \
-  --set-env-vars "^;^GOOGLE_CLOUD_PROJECT=$PROJECT;CACHE_BUCKET=$BUCKET;GOOGLE_CLIENT_ID=$CLIENT_ID;ALLOWED_EMAILS=$EMAILS" \
-  --set-secrets ENCRYPTION_KEY=encryption-key:latest,SESSION_SECRET=session-secret:latest
+cd ~/law-clerk && git pull && ./deploy.sh
 ```
 
-Add the address it prints to the OAuth client's "Authorized JavaScript origins".
-`--allow-unauthenticated` lets the sign-in page load; the app itself turns away anyone not listed.
+After the first time, add `PROJECT=your-project-id` before `./deploy.sh` to skip the project question.
+
+The script creates a Firestore database, a private storage bucket for saved court opinions, two secrets,
+and two service accounts with only the access they need. The app shuts down when nobody is using it, so the
+first visit after a quiet spell takes a few seconds longer. Do not delete the secret
+`law-clerk-encryption-key`: saved keys cannot be read without it.
 
 ## Work on the code
 
