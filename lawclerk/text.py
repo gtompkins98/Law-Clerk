@@ -26,7 +26,7 @@ CAPITALIZED = {
     *"subcomm sur sw sys tech techs tel telecomm telecomms telegr temp tp transcon transp trs tr twp unif".split(),
     *"univ util utils vill whol wrks wkrs wldwide workers".split(),
     *"ala alas ariz ark cal cali colo conn del fla ga haw ind kan ky la mass md me mich minn miss mo mont".split(),
-    *"pl pls evid juris crim prac jud sup loc restat gaz man trad gen laws".split(),
+    *"rem pl pls evid juris crim prac jud sup loc restat gaz man trad gen laws".split(),
     *"decl decls compl opp br mot resp stip answ ans interrog interrogs hrg ord mem memo dep aff".split(),
     *"neb nev okla or ore penn pa puget ri tenn tex va vt wash wis wyo phila balt".split(),
 }
@@ -58,9 +58,9 @@ def is_abbreviation(word: str) -> bool:
 def sentence_starts(text: str, protected: list[tuple[int, int]]) -> list[int]:
     starts = [0]
     for match in re.finditer(r"([.?!])([\"”’)\]]*)\s+(?=[\"“‘(\[]{0,3}[A-Z0-9])|\n", text):
+        if any(a <= match.start() < b - 1 for a, b in protected):
+            continue
         if match.group() != "\n":
-            if any(a <= match.start() < b - 1 for a, b in protected):
-                continue
             if match.group(1) == "." and not match.group(2):
                 word = re.search(r"\S+$", text[max(0, match.start() - 30) : match.start() + 1])
                 following = re.match(r"[A-Za-z]*", text[match.end() :])
@@ -90,12 +90,20 @@ ENDS_PARTY = {*"inc ltd llc llp plc gmbh".split()}
 SIGNALS = {
     *"see also but cf accord compare with contra eg under as and while because whereas citing quoting".split(),
     *"in of for to by on at a an for".split(),
+    *"distinguishing overruling overruled reversing reversed affirming affirmed following abrogating abrogated".split(),
+    *"applying interpreting discussing noting adopting rejecting modifying vacating superseding cited quoted".split(),
+    *"relying explaining disagreeing criticizing".split(),
 }
+# What a table of authorities leaves in front of the next name: "........ 12 Plant v. Blazer".
+TABLE_PAGE = re.compile(
+    r"(?:(?:\.\s?){3,}|\)[\s.]*)(?:passim|[\divxl]+(?:\s*[,-]\s*[\divxl]+)*)\s+(?=[A-Z])|\bpassim\s+(?=[A-Z])"
+)
 
 
 def name_before(text: str, end: int, floor: int = 0) -> tuple[int, str] | None:
     """Read the case name that ends just before `end`. Returns where it starts, and the name."""
     floor = max(floor, end - 320, text.rfind("\n", 0, end) + 1)
+    floor = max([floor, *(m.end() for m in TABLE_PAGE.finditer(text, floor, end))])
     window = text[floor:end]
     stop = len(window.rstrip(" ,"))
     marks = [m for m in VERSUS.finditer(window, 0, stop)]

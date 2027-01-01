@@ -20,7 +20,7 @@ from .courtlistener import (
     RateLimited,
 )
 from .models import BY_ID, ModelAccessError, ModelError
-from .names import compare_names
+from .names import compare_names, misspelled
 from .quotes import OpinionText, find_quote, pages_in_pin, parse_opinion
 from .store import Record, Store
 from .support import judge, kind_label, too_long
@@ -233,7 +233,7 @@ class Checker:
             if model is None:
                 raise ModelAccessError("The model chosen for this check is no longer offered.")
             opinions = self._opinions(record, fetch=False)
-            findings = judge(model, self._model_key(model.provider), record["name"], record["uses"], opinions)
+            findings = judge(model, self._model_key(model.provider), record, opinions)
         except ModelAccessError:
             raise
         except (ModelError, CourtListenerError) as error:
@@ -349,8 +349,12 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
     if record["name_match"] == "different":
         flag("problem", f"This citation belongs to a different case: {case['name']} ({case['date'][:4]}).")
         return
-    if record["name_match"] == "partial":
-        flag("look", f"The case at this citation is captioned {case['name']}. Confirm that it is the same case.")
+    spelling = misspelled(record["name"], case["name"], case.get("full_name", ""))
+    if spelling:
+        flag("look", f"The brief spells a party “{spelling[0]}”, but CourtListener has “{spelling[1]}”.")
+    elif record["name_match"] == "partial":
+        caption = case["name"].rstrip(".")
+        flag("look", f"The case at this citation is captioned {caption}. Confirm that it is the same case.")
     if record["year"] and case["date"] and record["year"] != case["date"][:4]:
         flag("look", f"The brief says {record['year']}, but this case is dated {case['date'][:4]}.")
     if record["split_cites"]:

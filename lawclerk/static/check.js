@@ -95,7 +95,8 @@ function gatherStatements() {
 function drawSource({ authority, use, flags, kinds, level }) {
   const statute = authority.kind === "statute";
   // "Id. at 1313" means little on its own here, so say which case it is.
-  const short = authority.kind === "case" && !authority.cites.some((cite) => use.cite.includes(cite));
+  const short = authority.kind === "case" && !authority.cites.some((cite) => use.cite.includes(cite))
+    && !(authority.name && use.cite.includes(authority.name));
   const name = statute ? authority.cites[0]
     : short ? `${use.cite} (${[authority.name, authority.cites[0]].filter(Boolean).join(", ")})` : use.cite;
   const url = authority.case && authority.case.url;
@@ -150,6 +151,9 @@ function drawPassage(authority, use) {
         ...verdict];
     }
     if (finding.passage_failed) return verdict;
+    if (finding.verdict === "supports") {
+      return [el("p", { class: "label" }, "No passage is shown. Confirm this one yourself, for example from the decision’s date."), ...verdict];
+    }
     return [el("p", { class: "label" }, how === "relied_on"
       ? "The AI model found no passage in this opinion that supports the statement."
       : "The AI model found no passage in this opinion that bears on this."), ...verdict];
@@ -255,7 +259,7 @@ function draw() {
     ...section("Short citations to sort out", "These could not be matched to a full citation.", report.unresolved,
       (item) => `${item.where}: “${item.text}” ${item.reason}`),
     ...section("Quotations not tied to a case", "These were not checked. They may come from the record, or their citation may be missing.",
-      report.loose_quotes, (item) => `${item.where}: “${item.text}”`),
+      report.loose_quotes, (item) => `${item.where}: “${item.text}”${item.after ? ` It is followed by: ${item.after}` : ""}`),
   );
 }
 

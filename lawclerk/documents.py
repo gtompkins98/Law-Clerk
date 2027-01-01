@@ -281,6 +281,8 @@ def _join_pages(pages: list[list[str]]) -> Stream:
 
 def _runs_on(previous: str, line: str) -> bool:
     """Does a line break fall inside something like "Fed. R. Civ. / P. 13(a)" or "35 U.S.C. / § 101"?"""
+    if re.search(r"(?<!\S)\d{1,4}\s+[A-Z][A-Za-z.' ]*\.[A-Za-z.' ]*(?:\d(?:d|th|nd|rd))?[.,]{0,2}$", previous):
+        return bool(re.match(r"\d+(?!\d|\.\s)", line))  # "214 F.3d / 770"
     last = previous.split()[-1] if previous.split() else ""
     if not last.endswith(".") or not is_abbreviation(last):
         return False

@@ -18,7 +18,11 @@ trademark cases. You are given one court decision and the places where a brief c
 each place, work out how the brief uses the decision, then decide whether what the brief says \
 about it holds up.
 
-Judge only from the decision's text as given, not from what you remember about the case.
+Judge only from the decision's text and the record as given, not from what you remember about the \
+case. The record comes from CourtListener. Rely on it for the case's name and the date the decision \
+was filed. The text often leaves out the caption and date, so never call it incomplete for that \
+reason. When a statement is answered by the record alone, judge it from the record and leave the \
+passage empty.
 
 First, the use. Read the statement, the citation and the surrounding text together:
 - "relied_on": the brief offers the decision as support for its own statement. This is the usual use.
@@ -29,6 +33,8 @@ relies on the decision, and does not say why the decision is different or wrong.
 - "contrary": the brief itself cites the decision as going the other way, as with "But see" or "Contra".
 - "described": the brief recounts the decision's facts, history or holding without using it for a \
 point of its own.
+A citation may sit inside another citation's parenthetical. After "citing" or "quoting" it is \
+"relied_on" for the same statement. After a word such as "distinguishing", follow that word.
 A brief that reports what the other side argues is not making that argument. Never mark the brief \
 down because the decision fails to support, or contradicts, a position the brief attributes to \
 someone else.
@@ -119,14 +125,15 @@ def too_long(opinions: list[OpinionText]) -> bool:
     return sum(len(opinion.text) for opinion in opinions) > MAX_OPINION_CHARS
 
 
-def judge(model: Model, key: str, name: str, uses: list[dict[str, Any]], opinions: list[OpinionText]) -> dict[int, Any]:
+def judge(model: Model, key: str, record: dict[str, Any], opinions: list[OpinionText]) -> dict[int, Any]:
     """Return a finding for each use that has a proposition, keyed by its position."""
-    places = [(number, use) for number, use in enumerate(uses) if use["proposition"]]
+    places = [(number, use) for number, use in enumerate(record["uses"]) if use["proposition"]]
     if not places:
         return {}
     decision = "\n\n".join(
         f'<opinion kind="{kind_label(opinion.kind)}">\n{opinion.text}\n</opinion>' for opinion in opinions
     )
+    case = record["case"]
     brief = "\n\n".join(
         f'<place number="{number}">\n<statement>{use["proposition"]}</statement>\n'
         f"<citation>{use['cite']}</citation>\n<parenthetical>{use.get('parenthetical', '')}</parenthetical>\n"
@@ -134,7 +141,9 @@ def judge(model: Model, key: str, name: str, uses: list[dict[str, Any]], opinion
         for number, use in places
     )
     prompt = (
-        f"<decision name={name!r}>\n{decision}\n</decision>\n\n<brief>\n{brief}\n</brief>\n\n"
+        f"<record>\nCase name: {case.get('full_name') or case['name']}\nDate filed: {case['date'] or 'not given'}\n"
+        f"Citation in the brief: {record['name']}, {', '.join(record['cites'])}\n</record>\n\n"
+        f"<decision>\n{decision}\n</decision>\n\n<brief>\n{brief}\n</brief>\n\n"
         "Return one finding for each numbered place."
     )
     answer = ask(model, key, SYSTEM, prompt, Findings)
@@ -157,7 +166,10 @@ def judge(model: Model, key: str, name: str, uses: list[dict[str, Any]], opinion
             # What is shown is always the opinion's own text, so a small slip in copying does no harm.
             if found.status != "missing":
                 result.update(
-                    passage=found.passage, page=found.page, kind=kind_label(found.kind), speaker=finding.passage_speaker
+                    passage=found.sentence or found.passage,  # finish the sentence, so no quotation is left open
+                    page=found.page,
+                    kind=kind_label(found.kind),
+                    speaker=finding.passage_speaker,
                 )
             else:
                 # The model quoted something the opinion does not say, so its verdict is not safe.

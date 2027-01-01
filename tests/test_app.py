@@ -123,7 +123,11 @@ def test_ai_review(client, monkeypatch):
     assert len(seen) == 1 and seen[0][0] == "secret"
     [phillips] = [a for a in report["authorities"] if a["name"].startswith("Phillips")]
     findings = [use["finding"] for use in phillips["uses"]]
-    assert findings[0]["passage"] == real and findings[0]["page"] == "1312"
+    assert (
+        real in findings[0]["passage"]
+        and findings[0]["passage"].endswith("its limits.")
+        and findings[0]["page"] == "1312"
+    )
     assert findings[1]["passage_failed"] and findings[1]["passage"] == ""
     assert findings[2]["verdict"] == "unclear"
     assert "do not rely on its view" in flags(report, "Phillips v. AWH Corp.")
@@ -319,7 +323,7 @@ def test_a_check_made_before_uses_were_recorded_still_opens():
     record = {
         "kind": "case", "unverifiable": "", "found": "found", "lookup": "done", "text": "done", "ai": "done",
         "case": {"name": "A v. B", "date": "2001-01-01"}, "name_match": "same", "year": "2001",
-        "split_cites": False, "missing_cites": [], "uses": [{"finding": old}],
+        "split_cites": False, "missing_cites": [], "uses": [{"finding": old}], "name": "A v. B", "cites": [],
     }  # fmt: skip
     assert [flag["text"] for flag in assess(record)["flags"]] == ["The case may support only part of this point."]
 
@@ -335,3 +339,26 @@ def test_comments_are_sorted_by_kind(client, monkeypatch):
     assert "only part of this point" in kinds["substance"]
     assert "The brief has “product” where the opinion has “mark”." in kinds["quotations"]
     assert "dated 1961" in kinds["citation"]
+
+
+def test_the_model_is_told_when_the_case_was_decided(client, monkeypatch):
+    seen = use_model(client, monkeypatch, [finding(place=0, verdict="supports", reason="Filed then.", passage="")])
+    text = "The court ruled on February 28, 1961. Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. 1961)."
+    [case] = finish(client, start(client, "claude-opus-5-6", text))["authorities"]
+    assert "Date filed: 1961-02-28" in seen[0][1] and case["level"] == "clear"
+
+
+def test_a_case_cited_through_another_is_judged_for_the_same_statement(client, monkeypatch):
+    seen = use_model(client, monkeypatch, [])
+    text = (
+        "Strength matters. Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005) "
+        "(citing Polaroid Corp. v. Polarad Elecs. Corp., 287 F.2d 492, 495 (2d Cir. 1961))."
+    )
+    finish(client, start(client, "claude-opus-5-6", text))
+    assert len(seen) == 2 and all("<statement>Strength matters.</statement>" in prompt for _, prompt in seen)
+
+
+def test_a_misspelled_party_is_mentioned(client):
+    text = "Strength matters. Polaroyd Corp. v. Polarad Elecs. Corp., 287 F.2d 492 (2d Cir. 1961)."
+    [case] = finish(client, start(client, text=text))["authorities"]
+    assert any("“Polaroyd”, but CourtListener has “Polaroid”" in flag["text"] for flag in case["flags"])

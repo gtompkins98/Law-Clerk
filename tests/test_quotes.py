@@ -1,6 +1,6 @@
 import pytest
 
-from lawclerk.names import compare_names
+from lawclerk.names import compare_names, misspelled
 from lawclerk.quotes import OpinionText, find_quote, pages_in_pin, parse_opinion
 
 TEXT = (
@@ -118,3 +118,17 @@ def test_other_page_and_paragraph_marks():
         " was compulsory.</p></div>",
     )
     assert " ".join(found.text.split()) == "The claim was compulsory." and found.pages[0][1] == "411"
+
+
+@pytest.mark.parametrize(
+    "cited, caption, expected",
+    [
+        ("Ross v. Marshal", "Ross v. Marshall", ("Marshal", "Marshall")),
+        ("Ross v. Marshall", "Ross v. Marshall", None),
+        ("Polaroid Corp. v. Polarad Elecs. Corp.", "Polaroid Corporation v. Polarad Electronics Corp.", None),
+        ("Ill. Tool Works Inc. v. Indep. Ink, Inc.", "Illinois Tool Works Inc. v. Independent Ink, Inc.", None),
+        ("United States v. Snider", "United States v. Dr. Ira L. Snider, D.O. And Tri-Therapy Associates, Inc.", None),
+    ],
+)
+def test_misspelled(cited, caption, expected):
+    assert misspelled(cited, caption) == expected

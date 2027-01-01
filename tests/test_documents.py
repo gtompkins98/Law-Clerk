@@ -97,3 +97,11 @@ def test_a_rule_broken_across_pdf_lines_stays_together():
     long = "The defendant never answered the complaint and so lost its chance to plead any claim"
     stream = _join_pages([[long, "It is barred by Fed. R. Civ.", "P. 13(a) even though no pleading was served.", long]])
     assert "Fed. R. Civ. P. 13(a) even though" in stream.text
+
+
+def test_a_citation_broken_across_pdf_lines_stays_together():
+    long = "The defendant never answered the complaint and so lost its chance to plead any claim"
+    stream = _join_pages(
+        [[long, "Blue Co. v. Red, Inc., 214 F.3d.", "770, 771 (6th Cir. 2000) held so in a like case.", long]]
+    )
+    assert "214 F.3d. 770, 771" in stream.text
