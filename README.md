@@ -1,7 +1,21 @@
 # Law Clerk
 
-A web app for trademark and patent litigation in the federal courts. Its first feature checks the
-citations in a brief.
+A web app for trademark and patent litigation in the federal courts. It keeps documents by client and
+matter, and checks the citations in a brief.
+
+## Clients, matters and documents
+
+Each client has matters, and each matter has documents with their citation reports. A document can also stay
+unfiled.
+
+A new client or matter can start with a stand-in name. When you add a document, an AI model you choose can
+fill in the client, matter name, court, case number and kind of case. It fills in only blanks and stand-in
+names, and marks what it filled in so you can correct it. If the document names a client you already have,
+the matter moves to that client.
+
+A matter set to "No AI" is never sent to an AI company, for filling in details or for checking citations.
+
+Deleting a client or matter deletes everything in it. There is no undo.
 
 ## What the citation check does
 
@@ -29,9 +43,11 @@ named in a citation with the deciding court.
 | --- | --- |
 | CourtListener | Citations such as "517 U.S. 370", never the brief's words |
 | The AI company you choose | The opinion, plus the sentences around each citation |
+| The AI company you choose, when it fills in details | The beginning and end of the document (up to 12,000 characters) |
 
-The uploaded file is not kept. Its citations and the sentences around them stay until you delete the
-check. Keys are encrypted before they are stored. Read each AI company's data retention terms before
+Uploaded files and reports stay until you delete them. Online they are in your Google Cloud project: files
+in the storage bucket, the rest in Firestore. On your own computer they are in `.data/`, and are not
+encrypted beyond what the computer itself does. Keys are encrypted before they are stored. Read each AI company's data retention terms before
 using it with confidential work. Claude Opus 5.6, for one, requires 30-day retention.
 
 ## CourtListener limits
@@ -67,14 +83,14 @@ little. See also the [allowed uses](https://free.law/membership/allowed-api-usag
    LAWCLERK_LOCAL=1 uv run uvicorn --factory lawclerk.app:create_app
    ```
 
-5. Open http://127.0.0.1:8000, add your keys in Settings, then choose "Check citations".
+5. Open http://127.0.0.1:8000, add your keys in Settings, then add a client or choose "Check citations".
 
 Keep the Terminal window open while you use the app, and press Control-C there to stop it. To start it
 again later, go back to the folder (`cd ~/Law-Clerk-main`) and repeat step 4.
 
 "Failed to spawn: uvicorn" means the command ran outside the app's folder or before `uv sync` finished.
 
-This mode has no sign-in and keeps its data, including your saved keys, in `.data/` inside the folder.
+This mode has no sign-in and keeps its data, including your documents and saved keys, in `.data/` inside the folder.
 
 ## Put it on Google Cloud Run
 
@@ -108,7 +124,7 @@ cd ~/law-clerk && git pull && ./deploy.sh
 
 After the first time, add `PROJECT=your-project-id` before `./deploy.sh` to skip the project question.
 
-The script creates a Firestore database, a private storage bucket for saved court opinions, two secrets,
+The script creates a Firestore database, a private storage bucket for your documents and saved court opinions, two secrets,
 and two service accounts with only the access they need. The app shuts down when nobody is using it, so the
 first visit after a quiet spell takes a few seconds longer. Do not delete the secret
 `law-clerk-encryption-key`: saved keys cannot be read without it.

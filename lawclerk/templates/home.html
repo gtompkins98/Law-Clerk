@@ -1,40 +1,42 @@
 {% extends "base.html" %}
+{% import "parts.html" as parts %}
 {% block main %}
-<h1>Check citations</h1>
-{% if "courtlistener" not in saved %}
-<p class="notice">To look up cases, first <a href="/settings">add your CourtListener token in Settings</a>.</p>
-{% endif %}
-<form id="new-check" class="panel">
-  <label for="file">Brief</label>
-  <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
-  <p class="hint">Word, PDF or plain text, up to 25 MB. The file is not kept, only its citations and the sentences around them.</p>
-  <label for="model">AI review</label>
-  <select id="model" name="model">
-    <option value="">None: check citations and quotations only</option>
-    {% for provider, provider_name in providers.items() %}
-    <optgroup label="{{ provider_name }}{% if provider not in saved %} (add a key in Settings){% endif %}">
-      {% for model in models if model.provider == provider %}
-      <option value="{{ model.id }}" {% if provider not in saved %}disabled{% elif model.id == chosen %}selected{% endif %}>{{ model.label }} ({{ model.note }})</option>
-      {% endfor %}
-    </optgroup>
-    {% endfor %}
-  </select>
-  <p class="hint">The AI model reads each opinion and says whether it supports your point. It receives the sentences around each citation, under your own account with that company.</p>
-  <button type="submit">Check this brief</button>
-  <p class="error" id="error" role="alert" hidden></p>
+<h1>Clients</h1>
+<form class="panel" data-send="/api/clients" data-method="POST" data-go="matter">
+  <label for="name">New client</label>
+  <div class="row">
+    <input id="name" name="name" maxlength="200" autocomplete="off" placeholder="Name, or leave blank to fill in from a document">
+    <button type="submit">Add</button>
+  </div>
+  <p class="hint last">With no name, the client and its first matter get stand-in names. Upload a document and an AI model can fill in the real ones.</p>
 </form>
-
-{% if checks %}
-<h2>Earlier checks</h2>
-<ul class="checks">
-  {% for check in checks %}
+<p class="error" id="error" role="alert" hidden></p>
+{% if places %}
+<ul class="outline">
+  {% for client, matters in places %}
   <li>
-    <a href="/checks/{{ check.id }}">{{ check.title }}</a>
-    <span class="meta"><time datetime="{{ check.created }}">{{ check.created[:10] }}</time>, {{ check.count }} {{ "authority" if check.count == 1 else "authorities" }}, {{ by_id[check.model].label if check.model in by_id else "no AI review" }}{% if check.status != "done" %}, not finished{% endif %}{% if check.outdated %}. <strong>Out of date</strong>{% endif %}</span>
-    <button class="plain" data-delete="{{ check.id }}" data-title="{{ check.title }}">Delete</button>
+    <a class="client" href="/clients/{{ client.id }}">{{ client.name }}</a>
+    <ul>
+      {% for matter in matters %}
+      <li><a href="/matters/{{ matter.id }}">{{ matter.name }}</a> <span class="meta">{{ [parts.about(matter, areas) | trim, parts.count(counts.get(matter.id, 0), "document") | trim, "" if matter.ai else "no AI"] | select | join(", ") }}</span></li>
+      {% else %}
+      <li class="meta">No matters</li>
+      {% endfor %}
+    </ul>
   </li>
   {% endfor %}
 </ul>
+{% else %}
+<p>No clients yet. Add one above, or <a href="/check">check a brief</a> without one.</p>
+{% endif %}
+{% if unfiled %}
+<h2>Unfiled documents</h2>
+{{ parts.document_list(unfiled, latest) }}
+{% endif %}
+{% if loose %}
+<h2>Earlier checks</h2>
+<p class="hint">These were made before Law Clerk kept documents, so only the reports are here.</p>
+{{ parts.check_list(loose, by_id) }}
 {% endif %}
 {% endblock %}
-{% block scripts %}<script src="/static/home.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script>{% endblock %}

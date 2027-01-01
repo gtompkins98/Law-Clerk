@@ -15,7 +15,31 @@ def cloud(tmp_path):
     store = CloudStore.__new__(CloudStore)
     store._firestore = firestore
     store._db = firestore.Client(project="demo-law-clerk", credentials=AnonymousCredentials())
+    store._bucket = Bucket()
     return store
+
+
+class Bucket:
+    """Cloud Storage has no emulator here, so this stands in for the few calls used."""
+
+    def __init__(self):
+        self.held = {}
+
+    def blob(self, name):
+        from types import SimpleNamespace
+
+        from google.api_core.exceptions import NotFound
+
+        def take(act):
+            if name not in self.held:
+                raise NotFound(name)
+            return act(name)
+
+        return SimpleNamespace(
+            upload_from_string=lambda data, content_type: self.held.update({name: data}),
+            download_as_bytes=lambda: take(self.held.get),
+            delete=lambda: take(self.held.pop),
+        )
 
 
 @pytest.fixture(params=[lambda path: SqliteStore(path / "x.db"), cloud], ids=["sqlite", "firestore"])
@@ -57,3 +81,19 @@ def test_removed_keys_are_gone(store):
     store.save_user("me", {"keys": {"a": "1", "b": "2"}, "model": "m"})
     store.save_user("me", {"keys": {"a": "1"}})
     assert store.get_user("me") == {"keys": {"a": "1"}, "model": "m"}
+
+
+def test_items_and_files_round_trip(store):
+    store.save_item("clients", "c1", {"id": "c1", "owner": "me", "name": "Acme"})
+    store.update_item("clients", "c1", {"name": "Acme Corp."})
+    store.update_item("clients", "gone", {"name": "Nobody"})
+    assert store.get_item("clients", "c1")["name"] == "Acme Corp." and store.get_item("clients", "gone") is None
+    assert [item["id"] for item in store.list_items("clients", "me")] == ["c1"]
+    assert store.list_items("clients", "you") == [] and store.list_items("matters", "me") == []
+    store.delete_item("clients", "c1")
+    assert store.get_item("clients", "c1") is None
+    store.save_file("f1", b"%PDF")
+    assert store.get_file("f1") == b"%PDF"
+    store.delete_file("f1")
+    store.delete_file("f1")
+    assert store.get_file("f1") is None

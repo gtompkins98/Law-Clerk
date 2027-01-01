@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% import "parts.html" as parts %}
 {% block title %}{{ check.title }} · Law Clerk{% endblock %}
 {% block main %}
+{% if document %}{{ parts.trail(client, matter, document) }}{% endif %}
 <h1 class="file">{{ check.title }}</h1>
 <p class="meta">{% if model %}AI review by {{ model }}{% else %}No AI review{% endif %}, <time datetime="{{ check.created }}">{{ check.created[:10] }}</time></p>
 {% if outdated %}
-<p class="notice">This report is out of date. It was made before Law Clerk’s checking rules last changed, and opening it again does not check the brief again. Law Clerk does not keep the brief, so <a href="/">upload it again</a> for current results.</p>
+<p class="notice">This report is out of date. It was made before Law Clerk’s checking rules last changed, and opening it again does not check the brief again. {% if document %}<a href="/documents/{{ document.id }}">Check it again</a> for current results.{% else %}The brief was not kept, so <a href="/check">upload it again</a> for current results.{% endif %}</p>
 {% endif %}
 <div id="progress" class="notice" role="status" hidden></div>
 <div id="views" class="filters" role="group" aria-label="Arrange"></div>

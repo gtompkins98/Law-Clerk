@@ -12,7 +12,8 @@
     <a class="brand" href="/">Law Clerk</a>
     {% if email or local %}
     <nav>
-      <a href="/" {% if request.url.path == "/" %}aria-current="page"{% endif %}>Check citations</a>
+      <a href="/" {% if request.url.path == "/" %}aria-current="page"{% endif %}>Clients</a>
+      <a href="/check" {% if request.url.path == "/check" %}aria-current="page"{% endif %}>Check citations</a>
       <a href="/settings" {% if request.url.path == "/settings" %}aria-current="page"{% endif %}>Settings</a>
       {% if email %}<button class="plain" id="sign-out" title="{{ email }}">Sign out</button>{% endif %}
     </nav>

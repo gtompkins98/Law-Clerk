@@ -1,0 +1,169 @@
+"""Clients, their matters, and the documents in each matter.
+
+A document with no matter is "unfiled". A name the app made up is marked default_name, and only
+such names and blank details are ever filled in by AI, so nothing a person typed is replaced.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import UTC, datetime
+
+from .details import squash
+from .store import Record, Store
+
+DETAILS = ("court", "case_number", "area")
+
+
+class Library:
+    def __init__(self, store: Store, user: str):
+        self.store = store
+        self.user = user
+
+    # --- Finding things -----------------------------------------------------------------
+
+    def get(self, kind: str, item_id: str) -> Record | None:
+        """The item, or None if it does not exist or belongs to someone else."""
+        item = self.store.get_item(kind, item_id)
+        return item if item and item["owner"] == self.user else None
+
+    def clients(self) -> list[Record]:
+        return sorted(self.store.list_items("clients", self.user), key=lambda c: c["name"].casefold())
+
+    def matters(self, client: str | None = None) -> list[Record]:
+        found = self.store.list_items("matters", self.user)
+        return sorted((m for m in found if client is None or m["client"] == client), key=lambda m: m["name"].casefold())
+
+    def documents(self, matter: str | None = None) -> list[Record]:
+        found = self.store.list_items("documents", self.user)
+        return sorted(
+            (d for d in found if matter is None or d["matter"] == matter), key=lambda d: d["created"], reverse=True
+        )
+
+    def checks(self, document: str) -> list[Record]:
+        return [check for check in self.store.list_checks(self.user) if check.get("document") == document]
+
+    def ai_allowed(self, matter_id: str) -> bool:
+        if not matter_id:
+            return True
+        matter = self.get("matters", matter_id)
+        return bool(matter and matter["ai"])
+
+    # --- Adding and changing ------------------------------------------------------------
+
+    def _add(self, kind: str, fields: Record) -> Record:
+        item = fields | {"id": secrets.token_urlsafe(12), "owner": self.user, "created": datetime.now(UTC).isoformat()}
+        self.store.save_item(kind, item["id"], item)
+        return item
+
+    @staticmethod
+    def _name(wanted: str, usual: str, taken: list[Record]) -> Record:
+        if wanted:
+            return {"name": wanted, "default_name": False}
+        names = {item["name"] for item in taken}
+        number = 1
+        while (name := usual if number == 1 else f"{usual} {number}") in names:
+            number += 1
+        return {"name": name, "default_name": True}
+
+    def add_client(self, name: str = "") -> Record:
+        return self._add("clients", self._name(name, "New client", self.clients()) | {"ai_filled": {}})
+
+    def add_matter(self, client: str, name: str = "") -> Record:
+        blank = dict.fromkeys(DETAILS, "") | {"client": client, "ai": True, "ai_filled": {}, "note": ""}
+        return self._add("matters", self._name(name, "New matter", self.matters(client)) | blank)
+
+    def add_document(self, matter: str, filename: str, data: bytes) -> Record:
+        document: Record = {
+            "id": secrets.token_urlsafe(12),
+            "owner": self.user,
+            "created": datetime.now(UTC).isoformat(),
+            "matter": matter,
+            "title": filename,
+            "size": len(data),
+        }
+        # The file goes first, so that a listed document always has one.
+        self.store.save_file(document["id"], data)
+        self.store.save_item("documents", document["id"], document)
+        return document
+
+    def rename_client(self, client: Record, name: str) -> None:
+        self.store.update_item("clients", client["id"], self._renamed(client, name, "New client", self.clients()))
+
+    def change_matter(self, matter: Record, fields: Record) -> None:
+        name = self._renamed(matter, fields["name"], "New matter", self.matters(fields["client"]))
+        self.store.update_item("matters", matter["id"], fields | name | {"note": ""})
+        # The client is shown with these details, so saving them covers its name too.
+        self.store.update_item("clients", fields["client"], {"ai_filled": {}})
+
+    def _renamed(self, item: Record, name: str, usual: str, taken: list[Record]) -> Record:
+        """Saving also says that the person has looked at what the AI filled in."""
+        if name == item["name"]:
+            return {"name": name, "default_name": item["default_name"], "ai_filled": {}}
+        return self._name(name, usual, [other for other in taken if other["id"] != item["id"]]) | {"ai_filled": {}}
+
+    # --- Filling in from a document -----------------------------------------------------
+
+    def unfilled(self, matter: Record) -> bool:
+        """Is there anything for the AI to fill in?"""
+        client = self.get("clients", matter["client"])
+        return bool(
+            matter["default_name"] or not all(matter[name] for name in DETAILS) or (client and client["default_name"])
+        )
+
+    def fill(self, matter_id: str, details: dict[str, str], source: str) -> Record | None:
+        """Fill in what is still blank. Reads the matter afresh, because a person may have just changed it."""
+        matter = self.get("matters", matter_id)
+        if matter is None:
+            return None
+        fields: Record = {name: details[name] for name in DETAILS if details.get(name) and not matter[name]}
+        if matter["default_name"] and details.get("matter"):
+            fields |= {"name": details["matter"]}
+        marks = matter["ai_filled"] | dict.fromkeys(fields, source)
+        if "name" in fields:
+            fields["default_name"] = False
+        note = "" if fields else f"The AI model found nothing to add in {source}."
+
+        client = self.get("clients", matter["client"])
+        if client and client["default_name"] and details.get("client"):
+            name = details["client"]
+            known = [c for c in self.clients() if not c["default_name"] and squash(c["name"]) == squash(name)]
+            if known:
+                fields["client"] = known[0]["id"]
+                marks["client"] = source
+                note = f"The document names {known[0]['name']}, so this matter was moved to that client."
+            else:
+                filled = {"name": name, "default_name": False, "ai_filled": {"name": source}}
+                self.store.update_item("clients", client["id"], filled)
+                note = ""
+        number = squash(fields.get("case_number", ""))
+        twins = [m for m in self.matters() if m["id"] != matter_id and number and squash(m["case_number"]) == number]
+        if twins:
+            note += (
+                f" Another matter, {twins[0]['name']}, already has this case number. You can move the document there."
+            )
+        self.store.update_item("matters", matter_id, fields | {"ai_filled": marks, "note": note.strip()})
+        # The made-up client is not needed once its only matter has moved to a real one.
+        if client and "client" in fields and not self.matters(client["id"]):
+            self.store.delete_item("clients", client["id"])
+        return self.get("matters", matter_id)
+
+    # --- Deleting -----------------------------------------------------------------------
+
+    # Contents go first, so that if a step fails the thing is still listed and can be deleted again.
+
+    def delete_document(self, document: Record) -> None:
+        for check in self.checks(document["id"]):
+            self.store.delete_check(check["id"])
+        self.store.delete_file(document["id"])
+        self.store.delete_item("documents", document["id"])
+
+    def delete_matter(self, matter: Record) -> None:
+        for document in self.documents(matter["id"]):
+            self.delete_document(document)
+        self.store.delete_item("matters", matter["id"])
+
+    def delete_client(self, client: Record) -> None:
+        for matter in self.matters(client["id"]):
+            self.delete_matter(matter)
+        self.store.delete_item("clients", client["id"])

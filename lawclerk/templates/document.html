@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}{{ document.title }} · Law Clerk{% endblock %}
+{% block main %}
+{{ parts.trail(client, matter) }}
+<h1 class="file">{{ document.title }}</h1>
+<p class="meta">Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>. <a href="/documents/{{ document.id }}/file">Download</a></p>
+<p class="error" id="error" role="alert" hidden></p>
+
+<h2>Citation checks</h2>
+{% if checks %}{{ parts.check_list(checks, by_id) }}{% endif %}
+<form class="panel" data-send="/api/documents/{{ document.id }}/checks" data-method="POST" data-go="check">
+  {% if ai %}
+  <label for="model">AI review</label>
+  <select id="model" name="model">{{ parts.model_options("None: check citations and quotations only", models, providers, saved, chosen) }}</select>
+  <p class="hint">The AI model receives the sentences around each citation, under your own account with that company.</p>
+  {% else %}
+  <input type="hidden" name="model" value="">
+  <p class="hint">This matter is set to no AI, so only citations and quotations are checked.</p>
+  {% endif %}
+  <button type="submit">{% if checks %}Check citations again{% else %}Check citations{% endif %}</button>
+</form>
+
+<h2>File under</h2>
+<form class="panel" data-send="/api/documents/{{ document.id }}" data-method="PUT" data-go="move">
+  <label for="matter">Matter</label>
+  <div class="row">
+    <select id="matter" name="matter">{{ parts.place_options(places, place) }}</select>
+    <button type="submit">Move</button>
+  </div>
+</form>
+<p>{{ parts.delete("/api/documents/" ~ document.id, "Delete this document", "Delete it and its reports for good?", ("/matters/" ~ matter.id) if matter else "/") }}</p>
+{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script>{% endblock %}
