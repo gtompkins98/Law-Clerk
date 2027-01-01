@@ -56,3 +56,22 @@ def test_short_forms_keep_their_whole_name():
         ("Rule two is here.", "S. Constr., 371 U.S. at 60"),
         ("Rule three here.", "Id. at 61"),
     ]
+
+
+AUTHORITIES = """Fed. R. Civ. P. 13(a)|Fed.R.Civ.P. 13(a)|Fed.R.Civ. P. 13(a)|Fed. R.Civ.P. 13|Fed. R. Evid. 702
+Fed.R.Evid. 702|Fed. R. App. P. 4(a)|Fed. R. Bankr. P. 7001|Patent L.R. 4-1|Loc. R. 56.1|Sup. Ct. R. 10
+37 C.F.R. Part 2|Pub. L. No. 112-29|84 Fed. Reg. 50|U.S. Const. art. I|Mass. Gen. Laws ch. 93A|tit. 35|subd. 4
+Tex. Bus. & Com. Code Ann. 16.29|Fed. Prac. & Proc. Juris. 3523|Am. Compl. Ex. A|Smith Decl. Ex. 4|Opp. Br. 12
+Pl. Resp. 3|T.M.E.P. 1207|Restat. 2d Judgments 22|Mass. R. Civ. P. 13(a)""".replace("\n", "|").split("|")
+
+
+@pytest.mark.parametrize("authority", AUTHORITIES)
+def test_rules_and_statutes_do_not_cut_a_statement_short(authority):
+    statement = f"The claim is barred under {authority} even though a pleading was never served."
+    [case] = cases(f"An earlier point. {statement} Smith v. Jones, 287 F.2d 492 (2d Cir. 1961).")
+    assert case.uses[0].statement == statement
+
+
+def test_a_sentence_can_end_with_a_rule():
+    [case] = cases("The motion cites Fed. R. Civ. P. The court agreed. Smith v. Jones, 287 F.2d 492 (2d Cir. 1961).")
+    assert case.uses[0].statement == "The court agreed."

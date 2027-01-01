@@ -20,7 +20,7 @@ from .courtlistener import (
     RateLimited,
 )
 from .models import BY_ID, ModelAccessError, ModelError
-from .names import compare_names
+from .names import compare_names, misspelled
 from .quotes import OpinionText, find_quote, pages_in_pin, parse_opinion
 from .store import Record, Store
 from .support import judge, kind_label, too_long
@@ -233,7 +233,7 @@ class Checker:
             if model is None:
                 raise ModelAccessError("The model chosen for this check is no longer offered.")
             opinions = self._opinions(record, fetch=False)
-            findings = judge(model, self._model_key(model.provider), record["name"], record["uses"], opinions)
+            findings = judge(model, self._model_key(model.provider), record, opinions)
         except ModelAccessError:
             raise
         except (ModelError, CourtListenerError) as error:
@@ -255,13 +255,18 @@ class Checker:
 LEVELS = ["problem", "look", "unchecked", "partial", "clear"]
 
 
+# The kinds of comment in the report. Anything without a topic is about the citation itself.
+KINDS = {"quote": "quotations", "support": "substance", "passage": "substance", "summary": "substance"}
+
+
 def assess(record: Record) -> Record:
     """Add flags, an overall level and whether work remains. Used each time a report is shown."""
     flags: list[Record] = []
 
     def flag(level: str, text: str, use: int | None = None, topic: str = "") -> None:
         """A flag about one use names it by position. The rest are about the authority itself."""
-        flags.append({"level": level, "text": text, "use": use, "topic": topic})
+        kind = KINDS.get(topic, "citation")
+        flags.append({"level": level, "text": text, "use": use, "topic": topic, "kind": kind})
 
     if record["kind"] == "statute":
         status = record["section_status"]
@@ -272,7 +277,7 @@ def assess(record: Record) -> Record:
         elif status == "unchecked":
             flag("unchecked", record["section_note"])
         else:
-            flag("partial", "This section exists. What it says was not compared with the brief.")
+            flag("partial", "This section exists. What it says was not compared with the brief.", topic="passage")
     elif record["unverifiable"]:
         flag("unchecked", record["unverifiable"])
     elif record.get("found") == "not_found":
@@ -310,10 +315,32 @@ def _without_ai(use: Record) -> str:
     return "The case exists. Whether it supports this statement was not checked."
 
 
+# What a verdict means depends on how the brief uses the case.
 VERDICT_FLAGS = {
-    "does_not": ("problem", "The case may not support this point."),
-    "partly": ("look", "The case may support only part of this point."),
-    "unclear": ("look", "The AI model could not tell whether the case supports this point."),
+    "relied_on": {
+        "does_not": ("problem", "The case may not support this point."),
+        "partly": ("look", "The case may support only part of this point."),
+    },
+    "distinguished": {
+        "does_not": ("problem", "The case may not differ in the way the brief says."),
+        "partly": ("look", "The case may bear out only part of the difference the brief describes."),
+    },
+    # A case that fails to support someone else's argument is not a mistake in the brief.
+    "others_argument": {},
+    "contrary": {
+        "does_not": ("problem", "The case may not go the other way, as the brief says it does."),
+        "partly": ("look", "The case may go the other way only in part."),
+    },
+    "described": {
+        "does_not": ("problem", "The brief may not describe this case accurately."),
+        "partly": ("look", "The brief's description of this case may be incomplete."),
+    },
+}
+UNCLEAR = ("look", "The AI model could not tell whether the case bears out what the brief says.")
+PARENTHETICAL_FLAGS = {
+    "inaccurate": ("problem", "The parenthetical may not describe this case accurately."),
+    "partly": ("look", "The parenthetical may overstate this case or leave something out."),
+    "unclear": ("look", "The AI model could not tell whether the parenthetical is accurate."),
 }
 
 
@@ -322,8 +349,12 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
     if record["name_match"] == "different":
         flag("problem", f"This citation belongs to a different case: {case['name']} ({case['date'][:4]}).")
         return
-    if record["name_match"] == "partial":
-        flag("look", f"The case at this citation is captioned {case['name']}. Confirm that it is the same case.")
+    spelling = misspelled(record["name"], case["name"], case.get("full_name", ""))
+    if spelling:
+        flag("look", f"The brief spells a party “{spelling[0]}”, but CourtListener has “{spelling[1]}”.")
+    elif record["name_match"] == "partial":
+        caption = case["name"].rstrip(".")
+        flag("look", f"The case at this citation is captioned {caption}. Confirm that it is the same case.")
     if record["year"] and case["date"] and record["year"] != case["date"][:4]:
         flag("look", f"The brief says {record['year']}, but this case is dated {case['date'][:4]}.")
     if record["split_cites"]:
@@ -337,9 +368,11 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
             if result["status"] == "missing":
                 flag("problem", f"“{short}” was not found in the opinion.", number, "quote")
             elif result["status"] == "close":
-                flag("problem", f"“{short}” does not match the opinion word for word.", number, "quote")
+                flag(
+                    "problem", f"“{short}” does not match the opinion word for word.{_changes(result)}", number, "quote"
+                )
             if result["wrong_page"]:
-                flag("look", f"“{short}” is on page {result['page']}, not {use['pin']}.", number, "quote")
+                flag("look", f"“{short}” is on page {result['page']}, not {use['pin']}.", number, "page")
             if result["separate"] and not use["writing"]:
                 kind = result["kind"].lower()
                 text = f"“{short}” comes from a separate opinion ({kind}), and the brief does not say so."
@@ -348,15 +381,43 @@ def _assess_case(record: Record, flag: Callable[..., None]) -> None:
         if finding and finding.get("passage_failed"):
             text = "The AI model quoted language that is not in the opinion, so do not rely on its view here."
             flag("look", text, number, "passage")
-        elif finding and finding["verdict"] in VERDICT_FLAGS:
-            level, text = VERDICT_FLAGS[finding["verdict"]]
-            flag(level, text, number, "support")
+        elif finding:
+            # Checks made before uses were recorded treated every case as relied on.
+            verdicts = VERDICT_FLAGS[finding.get("use", "relied_on")] | {"unclear": UNCLEAR}
+            for found in (
+                verdicts.get(finding["verdict"]),
+                PARENTHETICAL_FLAGS.get(finding.get("parenthetical", "none")),
+            ):
+                if found:
+                    flag(*found, number, "support")
+            if finding.get("signal"):
+                flag("look", f"Another signal may fit better here: {finding['signal'].rstrip(',')}", number, "support")
     if record["text"] == "unavailable":
-        flag("unchecked", "CourtListener has no text for this opinion, so nothing beyond the citation was checked.")
+        text = "CourtListener has no text for this opinion, so nothing beyond the citation was checked."
+        flag("unchecked", text, topic="passage")
     elif record["text"] == "failed":
-        flag("unchecked", f"The opinion could not be read. {record['error']}")
+        flag("unchecked", f"The opinion could not be read. {record['error']}", topic="passage")
     if record["ai"] == "failed":
-        flag("unchecked", f"The AI review did not finish. {record['error']}")
+        flag("unchecked", f"The AI review did not finish. {record['error']}", topic="passage")
+
+
+def _changes(result: Record) -> str:
+    """Name the differences when there are only one or two, such as "request" for "inquest"."""
+    runs = [(run["side"], run["text"].strip(' ,.;:“”"')) for run in result["diff"]]
+    said = []
+    position = 0
+    while position < len(runs):
+        side, text = runs[position]
+        following = runs[position + 1] if position + 1 < len(runs) else ("", "")
+        if side == "quote" and following[0] == "source":
+            said.append(f"The brief has “{text}” where the opinion has “{following[1]}”.")
+            position += 1
+        elif side == "quote":
+            said.append(f"The brief adds “{text}”.")
+        elif side == "source":
+            said.append(f"The brief leaves out “{text}”.")
+        position += 1
+    return " " + " ".join(said) if len(said) <= 2 and len(" ".join(said)) <= 240 else ""
 
 
 def _shorten(text: str) -> str:

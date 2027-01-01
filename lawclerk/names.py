@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from rapidfuzz.distance import Levenshtein
+
 # Words that appear in too many captions to identify a party.
 COMMON = {
     *"inc incorporated corp corporation co company ltd limited llc lp llp plc gmbh sa ag the of and in re".split(),
@@ -54,3 +56,18 @@ def compare_names(cited: str, *captions: str) -> str:
     if all(results):
         return "same"
     return "partial" if any(results) else "different"
+
+
+def misspelled(cited: str, *captions: str) -> tuple[str, str] | None:
+    """A party's name that is a letter or two off from the caption, such as Marshal for Marshall."""
+    words = {word.lower(): word for text in captions for word in re.findall(r"[A-Za-z]+", text)}
+    for match in re.finditer(r"(?<![\w'’&-])[A-Z][A-Za-z]{4,}(?![\w'’.&-])", cited):
+        word = match.group()
+        if word.lower() in words or word.lower() in COMMON:
+            continue
+        for other in words.values():
+            if len(other) < 5 or other.lower() in COMMON or word.lower().rstrip("s") == other.lower().rstrip("s"):
+                continue
+            if Levenshtein.distance(word.lower(), other.lower()) <= (1 if len(word) < 8 else 2):
+                return word, other
+    return None

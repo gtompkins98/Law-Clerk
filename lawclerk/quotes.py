@@ -54,7 +54,10 @@ class OpinionText:
 
     def page_at(self, offset: int) -> str | None:
         index = bisect_right([start for start, _ in self.pages], offset) - 1
-        return self.pages[index][1] if index >= 0 else None
+        if index >= 0:
+            return self.pages[index][1]
+        # Each mark shows where a page begins, so text above the first one is on the page before it.
+        return str(int(self.pages[0][1]) - 1) if self.pages and int(self.pages[0][1]) > 1 else None
 
 
 @dataclass
@@ -96,8 +99,10 @@ def parse_opinion(kind: str, markup: str, plain: str = "") -> OpinionText:
     def visit(node: lxml_html.HtmlElement) -> None:
         tag = node.tag if isinstance(node.tag, str) else ""
         classes = (node.get("class") or "") if tag else ""
-        if "star-pagination" in classes or tag == "page-number":
-            number = re.search(r"\d+", node.get("label") or node.get("number") or node.text_content())
+        if "star-pagination" in classes or "page-number" in (tag, *classes.split()):
+            number = re.search(
+                r"\d+", node.get("label") or node.get("data-label") or node.get("number") or node.text_content()
+            )
             if number:
                 pages.append((length, number.group()))
         elif tag in ("script", "style", "") or _is_note_mark(node, tag, classes):
@@ -117,6 +122,8 @@ def parse_opinion(kind: str, markup: str, plain: str = "") -> OpinionText:
 
 def _is_note_mark(node: lxml_html.HtmlElement, tag: str, classes: str) -> bool:
     content = node.text_content().strip()
+    if "num" in classes.split() and content.isdigit():
+        return True  # paragraph numbers that some older copies add
     if not re.fullmatch(r"[\[(]?(?:\d{1,3}|\*+)[\])]?", content):
         return False
     return tag in ("sup", "footnotemark") or "footnote" in classes
@@ -258,15 +265,32 @@ def find_quote(quote: str, opinions: list[OpinionText]) -> QuoteResult:
     if best is None:
         return QuoteResult("missing")
     _, opinion, first, last = best
-    start, end = opinion.words[first][1], opinion.words[last][2]
-    passage = " ".join(opinion.text[start:end].split())
+
+    def compare() -> tuple[int, int, str, list[tuple[str, str]]]:
+        start, end = opinion.words[first][1], opinion.words[last][2]
+        passage = " ".join(opinion.text[start:end].split())
+        return start, end, passage, word_diff(quote, passage)
+
+    start, end, passage, difference = compare()
+    # The closest stretch can stop a few words short, which would make the brief seem to add words.
+    before = len(difference[0][1].split()) if difference[0][0] == "quote" and difference[1:2] != [] else 0
+    after = len(difference[-1][1].split()) if difference[-1][0] == "quote" else 0
+    if difference[1:2] and difference[1][0] == "source":
+        before = 0
+    if before or after:
+        first, last = max(first - before, 0), min(last + after, len(opinion.words) - 1)
+        start, end, passage, difference = compare()
+    if all(side in ("same", "marked") for side, _ in difference):
+        status, difference = "altered" if changed else "exact", []
+    else:
+        status = "close"
     return QuoteResult(
-        "close",
+        status,
         passage,
         opinion.page_at(start),
         opinion.page_at(end - 1),
         opinion.kind,
-        word_diff(quote, passage),
+        difference or None,
         _whole_sentence(opinion.text, start, end),
     )
 
@@ -280,23 +304,71 @@ def _whole_sentence(text: str, start: int, end: int) -> str:
     return " ".join(window[begin:finish].split())
 
 
+def _diff_words(text: str) -> list[str]:
+    """Words for comparison. A bracketed change stays whole, and a dash does not join two words."""
+    text = re.sub(r"\s*(-{2,}|—|(?<=\s)[–-](?=\s))\s*", r"\1 ", text)
+    return re.findall(r"(?<!\S)\[[^\]]*\](?=[\W_]*(?:\s|$))[^\s\w]*|\S+", text)
+
+
+def _is_marked(word: str) -> bool:
+    """Does the brief itself tell the reader that something was changed or left out here?"""
+    return bool(
+        re.match(r"\[[^\]]*\]\W*$", word) or ELLIPSIS.fullmatch(word.strip("”\"’',;")) or re.fullmatch(r"\W+", word)
+    )
+
+
+def _marked_ending(word: str, source: str) -> bool:
+    """claim[ed] for "claims", or [re]consider for "consider"."""
+    stem = re.sub(r"\[[^\]]*\]", " ", word)
+    if "[" not in word or len(stem.split()) != 1:
+        return False
+    kept, other = _normal(re.sub(r"\W", "", stem)), _normal(re.sub(r"\W", "", source))
+    return bool(kept) and (other.startswith(kept) or other.endswith(kept))
+
+
 def word_diff(quote: str, source: str) -> list[tuple[str, str]]:
-    """Runs of ("same" | "quote" | "source", text), comparing words and ignoring punctuation."""
-    left, right = quote.split(), source.split()
+    """Runs of ("same" | "marked" | "quote" | "source", text), ignoring punctuation.
+
+    "marked" is a change the brief shows with brackets or an ellipsis, so it is not an error.
+    """
+    left, right = _diff_words(quote), _diff_words(source)
 
     def key(word: str) -> str:
+        if _is_marked(word):
+            return f"[{word}]"
         return "".join(w for w, _, _ in _words(word)) or word
 
     result: list[tuple[str, str]] = []
+
+    def add(side: str, words: list[str]) -> None:
+        if words and result and result[-1][0] == side:
+            result[-1] = (side, f"{result[-1][1]} {' '.join(words)}")
+        elif words:
+            result.append((side, " ".join(words)))
+
     matcher = SequenceMatcher(None, [key(w) for w in left], [key(w) for w in right], autojunk=False)
     for operation, a, b, c, d in matcher.get_opcodes():
-        if operation == "equal":
-            result.append(("same", " ".join(left[a:b])))
+        ours, theirs = left[a:b], right[c:d]
+        if operation == "equal" or "".join(map(key, ours)) == "".join(map(key, theirs)):
+            add("same", ours)
             continue
-        if b > a:
-            result.append(("quote", " ".join(left[a:b])))
-        if d > c:
-            result.append(("source", " ".join(right[c:d])))
+        if len(ours) == len(theirs) and any("[" in word for word in ours):
+            for word, original in zip(ours, theirs, strict=True):
+                if _is_marked(word) or _marked_ending(word, original):
+                    add("marked", [word])
+                elif key(word) == key(original):
+                    add("same", [word])
+                else:
+                    add("quote", [word])
+                    add("source", [original])
+            continue
+        marks = [word for word in ours if _is_marked(word)]
+        for word in ours:
+            add("marked" if _is_marked(word) else "quote", [word])
+        # An ellipsis or a bracket accounts for the words it replaced, when nothing else changed there.
+        omitted = any(ELLIPSIS.search(word) for word in marks)
+        if not (marks and len(marks) == len(ours) and (omitted or len(theirs) <= MAX_BRACKET_WORDS)):
+            add("source", theirs)
     return result
 
 

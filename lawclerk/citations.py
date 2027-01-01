@@ -11,15 +11,17 @@ from eyecite.models import (
     CaseCitation,
     CitationBase,
     FullCaseCitation,
+    FullJournalCitation,
     FullLawCitation,
     IdCitation,
     ShortCaseCitation,
     SupraCitation,
+    UnknownCitation,
 )
 
 from .documents import Stream
 from .statutes import LANHAM_TO_CODE, check_section
-from .text import name_before, sentence_starts, short_name_before
+from .text import VERSUS, name_before, sentence_starts, short_name_before
 
 # Every replacement is one character for one character, so offsets still line up.
 PLAIN = str.maketrans({"–": "-", "—": "-", "‑": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " ", "’": "'"})
@@ -46,6 +48,29 @@ SIGNALS_ONLY = re.compile(
     r"[\s;,.]*(?:(?:see also|see|accord|cf\.|e\.g\.,?|and|also|citing|quoting|but see|&)[\s,]*)*", re.I
 )
 TRAILING_SIGNAL = re.compile(r"(?:[,;]?\s+(?:see,?|see also,?|accord|cf\.|e\.g\.,?|citing|quoting))+\s*$", re.I)
+# Common reporters by their letters and digits alone, so that slips such as "F.3rd" can still be looked up.
+REPORTERS = {
+    re.sub(r"[\s.']", "", name).lower(): name
+    for name in [
+        *["U.S.", "S. Ct.", "L. Ed.", "L. Ed. 2d", "F.", "F.2d", "F.3d", "F.4th", "F. Supp.", "F. Supp. 2d"],
+        *["F. Supp. 3d", "F. App'x", "F.R.D.", "B.R.", "S.W.2d", "S.W.3d", "N.E.2d", "N.E.3d", "N.W.2d", "P.2d"],
+        *["P.3d", "A.2d", "A.3d", "So. 2d", "So. 3d", "S.E.2d", "N.Y.S.2d", "Cal. Rptr. 2d", "Cal. Rptr. 3d"],
+    ]
+}
+LOOSE_CITE = re.compile(
+    r"(?<![\w.])(\d{1,4})\s+([A-Z][A-Za-z.'\s]{0,14}?(?:\d(?:d|nd|rd|th))?[.,]{0,2})\s+(\d{1,5})(?!\w)"
+)
+COURT_YEAR = re.compile(
+    r"\((?P<court>[A-Z\d][\w.,'& ]{0,45}?[\s,]+)?(?:[A-Z][a-z]{2,8}\.?\s+\d{1,2},\s+)?(?:1[789]|20)\d{2}\)"
+)
+SECONDARY = re.compile(r"§|\bed\.|Restatement|Treatise|Am\. Jur|C\.J\.S|\bsupp\.\s", re.I)
+UNREAD = "The app could not read this citation, so nothing about it was checked. Check it by hand."
+
+SIGNAL = re.compile(
+    r"(?:^|(?<=[\s(;,.”\"]))(but see,? e\.g\.|but see|but cf\.|see,? e\.g\.|see also|see generally"
+    r"|see|accord|cf\.|contra|compare|e\.g\.)[\s,]*$",
+    re.I,
+)
 OTHER_WRITING = re.compile(r"\b(dissent|concurr|plurality)", re.I)
 
 
@@ -73,11 +98,13 @@ class Use:
     group: str = ""
     order: int = 0
     writing: str = ""  # "dissent", "concurr" or "plurality" when the brief says so
+    parenthetical: str = ""
+    signal: str = ""  # "see", "cf." and so on, in lower case
 
 
 @dataclass
 class Authority:
-    kind: str  # "case", "statute" or "agency"
+    kind: str  # "case", "statute" (U.S. Code), "law" (other statutes and rules), "agency" or "other"
     name: str
     cites: list[str]
     year: str = ""
@@ -102,6 +129,7 @@ class _Group:
     statement: str
     start: int
     end: int
+    context: str = ""
 
 
 @dataclass
@@ -113,6 +141,7 @@ class _Mention:
     parenthetical: str
     nested: bool = False
     table: bool = False
+    signal: str = ""
 
 
 def extract(streams: list[Stream]) -> Extraction:
@@ -122,15 +151,41 @@ def extract(streams: list[Stream]) -> Extraction:
     for stream in streams:
         plain = stream.text.translate(PLAIN)
         # Straight quotes for eyecite, whose patterns do not know the curly ones.
-        found = get_citations(re.sub("[“”]", '"', plain))
+        found = _find(re.sub("[“”]", '"', plain))
         parsed.append((stream, plain, found))
-        _collect_full(plain, found, authorities, index)
+        _collect_full(stream, plain, found, authorities, index)
 
     result = Extraction(authorities, [], [])
     for number, (stream, plain, found) in enumerate(parsed):
         mentions = _mentions(stream, plain, found, authorities, index, result)
         _attach(number, stream, plain, mentions, result)
     return result
+
+
+def _find(text: str) -> list[CitationBase]:
+    """Run eyecite, then again with small slips in reporter names repaired where it saw nothing."""
+    found = get_citations(text)
+    covered = [citation.span() for citation in found]
+    repaired = text
+    starts: dict[int, int] = {}  # where each repaired citation ends, and where it really starts
+    for match in LOOSE_CITE.finditer(text):
+        if any(a < match.end() and match.start() < b for a, b in covered):
+            continue
+        letters = re.sub(r"[\s.,']", "", match.group(2)).lower()
+        letters = re.sub(r"^fed(?=\d|supp|appx)", "f", letters.replace("2nd", "2d").replace("3rd", "3d"))
+        if letters in REPORTERS:
+            cite = f"{match.group(1)} {REPORTERS[letters]} {match.group(3)}"
+            # Pad in front, so that every offset after the citation still lines up.
+            if len(cite) <= len(match.group()):
+                repaired = repaired[: match.start()] + cite.rjust(len(match.group())) + repaired[match.end() :]
+                starts[match.end()] = match.start()
+    if repaired == text:
+        return found
+    found = get_citations(repaired)
+    for citation in found:
+        if citation.span()[1] in starts:
+            citation.span_start = starts[citation.span()[1]]
+    return found
 
 
 # --- Full citations -------------------------------------------------------------------
@@ -202,9 +257,10 @@ def _read_tail(text: str, end: int) -> _Tail:
 
 
 def _collect_full(
-    text: str, found: list[CitationBase], authorities: list[Authority], index: dict[str, Authority]
+    stream: Stream, text: str, found: list[CitationBase], authorities: list[Authority], index: dict[str, Authority]
 ) -> None:
     previous: tuple[Authority, int] | None = None
+    tabled: set[str] = set()  # cases named so far only in the table of authorities
     for citation in found:
         if not isinstance(citation, FullCaseCitation) or not citation.groups.get("page"):
             continue
@@ -223,12 +279,19 @@ def _collect_full(
             authority = Authority("case", _case_name(text, citation), [cite])
             authorities.append(authority)
             index[key] = authority
+            if stream.in_table(start):
+                tabled.add(key)
+        elif key in tabled and not stream.in_table(start):
+            # The table runs page numbers and names together, so the text is the better source.
+            tabled.remove(key)
+            read = name_before(text, start)
+            authority.name = read[1] if read else authority.name
         authority.name = authority.name or _case_name(text, citation)
         authority.year = authority.year or tail.year
         authority.court = authority.court or tail.court
         previous = (authority, end)
     for authority in authorities:
-        if authority.kind == "case":
+        if authority.kind == "case" and not authority.unverifiable:
             authority.unverifiable = _why_unverifiable(authority)
 
 
@@ -289,11 +352,14 @@ def _mentions(
             last = mention
 
     extra = _statutes(text, found, authorities, index) + _agency(text, authorities, index)
+    extra += _unread(stream, text, [*found, *extra], authorities, index)
     items: list[tuple[int, int, Any]] = [(c.span()[0], c.span()[1], c) for c in found]
     items += extra
     for start, end, item in sorted(items, key=lambda entry: entry[0]):
         if isinstance(item, Authority):
-            add(item, start, end, _read_tail(text, end) if item.kind == "agency" else _Tail(end))
+            tail = _Tail(end) if item.kind in ("statute", "law") else _read_tail(text, end)
+            item.year, item.court = item.year or tail.year, item.court or tail.court
+            add(item, start, end, tail)
         elif isinstance(item, FullCaseCitation) and item.groups.get("page"):
             authority = index[_key(_cite_text(item))]
             tail = _read_tail(text, end)
@@ -401,6 +467,16 @@ def _statutes(
         return index[key]
 
     for citation in found:
+        if isinstance(citation, FullJournalCitation) or (
+            isinstance(citation, FullLawCitation) and citation.groups.get("reporter") != "U.S.C."
+        ):
+            start, end = citation.span()
+            law = isinstance(citation, FullLawCitation)
+            note = "Only sections of the United States Code are checked." if law else "Articles are not checked."
+            spans.append(
+                (start, end, _by_hand("law" if law else "other", "", text[start:end], note, authorities, index))
+            )
+            continue
         if not isinstance(citation, FullLawCitation) or citation.groups.get("reporter") != "U.S.C.":
             continue
         title, section = citation.groups.get("title") or "", citation.groups.get("section") or ""
@@ -422,6 +498,74 @@ def _statutes(
         code = LANHAM_TO_CODE.get(match.group(1) or match.group(3))
         if code:
             spans.append((match.start(), match.end(), statute("15", code)))
+    return spans
+
+
+def _by_hand(
+    kind: str, name: str, cite: str, why: str, authorities: list[Authority], index: dict[str, Authority]
+) -> Authority:
+    """An authority that is listed so that the reader knows it was not checked."""
+    cite = " ".join(cite.split()).strip(" ,;")
+    key = f"by hand:{(name or cite).lower()}"
+    if key not in index:
+        index[key] = Authority(kind, name, [cite], unverifiable=why)
+        authorities.append(index[key])
+    return index[key]
+
+
+def _unread(
+    stream: Stream, text: str, known: list[Any], authorities: list[Authority], index: dict[str, Authority]
+) -> list[tuple[int, int, Authority]]:
+    """Find citations that nothing else recognized, by the court and year that end them.
+
+    A citation must never drop out of the report without a word.
+    """
+    covered = []
+    for item in known:
+        if isinstance(item, UnknownCitation):
+            continue  # eyecite marks a lone section sign this way
+        start, end = item[:2] if isinstance(item, tuple) else item.span()
+        covered.append((start, max(end, _read_tail(text, end).end)))
+    spans = []
+    for dated in COURT_YEAR.finditer(text):
+        if stream.in_table(dated.start()) or any(a <= dated.start() < b for a, b in covered):
+            continue
+        line = text.rfind("\n", 0, dated.start()) + 1
+        if line and re.fullmatch(r"[\s\d,*-]*", text[line : dated.start()]):
+            line = text.rfind("\n", 0, line - 1) + 1  # a break fell inside the citation
+        floor = max([0, dated.start() - 300, line])
+        floor = max([floor, *(b for _, b in covered if b <= dated.start())])
+        window = text[floor : dated.start()]
+        end = floor + len(window.rstrip())
+        begin = max(sentence_starts(window, []))
+        versus = list(VERSUS.finditer(window)) or list(re.finditer(r"\b(?:In re|Ex parte)\s", window))
+        bare = re.search(r"(?<!\w)\d{1,4}\s+[A-Z][\w.' ]{0,25}?\s+\d{1,5}(?:,\s*\*?[\d-]+)*\s*$", window)
+        if versus:
+            # "Foo Corp. v. Bar LLC, No. 3:08-CV-1234, slip op. at 4": the name ends where the numbers begin.
+            stop = re.compile(r",\s+(?=\d|Nos?\.|Case\s|Civ|C\.A|Cause|slip|_|-)").search(window, versus[-1].end())
+            if not stop:
+                continue
+            read = name_before(text, floor + stop.start(), floor)
+            start = read[0] if read else floor + begin
+            item = _by_hand("case", read[1] if read else "", text[floor + stop.end() : end], UNREAD, authorities, index)
+        elif SECONDARY.search(window[begin:] + dated.group()):
+            lead = re.match(r"(?:(?:See|also|e\.g\.,?|accord|cf\.|citing|quoting|in|[,;.)])\s*)*", window[begin:], re.I)
+            start = floor + begin + (lead.end() if lead else 0)
+            if end - start < 8:
+                continue
+            note = "Treatises, other secondary sources and state codes are not checked."
+            item = _by_hand("other", "", text[start:end], note, authorities, index)
+        elif bare:
+            start = floor + bare.start()
+            item = _by_hand("case", "", bare.group(), UNREAD, authorities, index)
+        elif (pages := re.search(r"(?<!\w)\d{1,5}(?:,\s*\*?[\d-]+)*\s*$", window)) and dated.group("court"):
+            # Only the end of the citation survived. Say so, with whatever there is.
+            start = floor + pages.start()
+            item = _by_hand("case", "", text[start : dated.end()], UNREAD, authorities, index)
+        else:
+            continue
+        spans.append((start, end, item))
+        covered.append((start, _read_tail(text, end).end))
     return spans
 
 
@@ -467,7 +611,7 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
     quotes = find_quotes(original, stream.block_quotes)
     body = [m for m in mentions if not m.table]
     # Statutes do not divide a sentence: "Under § 101, X. Alice, 573 U.S. at 217."
-    outer = [m for m in body if not m.nested and m.authority.kind != "statute"]
+    outer = [m for m in body if not m.nested and m.authority.kind not in ("statute", "law")]
     protected = [(q.start, q.end) for q in quotes] + [(m.start, m.end) for m in outer]
     starts = sentence_starts(text, protected)
     claimed: set[int] = set()
@@ -478,7 +622,7 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         end = min((s for s in starts if s > offset), default=len(text))
         return begin, end
 
-    shared: tuple[str, str, _Group] | None = None
+    shared: tuple[str, int, int, _Group] | None = None
     for position, mention in enumerate(outer):
         before = outer[position - 1] if position else None
         begin, finish = sentence_of(mention.start)
@@ -488,10 +632,13 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         if before and shared and SIGNALS_ONLY.fullmatch(gap) and not opens_sentence:
             # "A; B. See also C." all support the same sentence. Only the first is
             # credited with the quotation, since the brief quotes one source.
-            proposition, context, group = shared
+            proposition, earlier, lead_end, group = shared
             group.end = mention.end
             own = []
+            # In a string of citations, a signal carries on until the next one.
+            mention.signal = _signal(text, mention.start) or before.signal
         else:
+            mention.signal = _signal(text, mention.start)
             lead = text[max(begin, before.end if before else 0) : mention.start]
             lead_start = mention.start - len(lead)
             signal_only = len(re.findall(r"\w+", SIGNAL_WORDS.sub("", lead)))
@@ -522,8 +669,10 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             group.end = max(mention.end, lead_end)
             groups.append(group)
             earlier = max(0, original.rfind("\n", 0, max(lead_start - 1, 0)) + 1, lead_start - 500)
-            context = _clean(original[earlier : min(lead_end + 250, len(original))])
-        shared = (proposition, context, group)
+        group.context = group.context or _clean(original[earlier : max(lead_end, mention.end) + 600])
+        shared = (proposition, earlier, lead_end, group)
+        # How a brief uses a case, such as to distinguish it, is often said just after the citation.
+        context = _clean(original[earlier : max(lead_end, mention.end) + 600])
         # Quotations in the citation's own parenthetical belong to it too.
         inside = [q for q in quotes if mention.start < q.start and q.end <= mention.end and not q.block]
         own = own + [q for q in inside if q.start not in claimed]
@@ -531,7 +680,7 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
         _add_use(stream, original, mention, proposition, context, [_clean(q.text) for q in own], group)
 
     for mention in body:
-        if mention.authority.kind != "statute" and not mention.nested:
+        if mention.authority.kind not in ("statute", "law") and not mention.nested:
             continue
         home = next((g for g in groups if g.start <= mention.start <= g.end), None)
         if home is None:
@@ -552,8 +701,9 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             if home is None:
                 home = _Group(f"{number:04}:{begin:08}", statement, begin, finish)
                 groups.append(home)
-        proposition = home.statement if mention.authority.kind == "statute" else ""
-        _add_use(stream, original, mention, proposition, "", [], home)
+        # A case cited through another, as in "(citing Simon v. United States, ...)", is offered for the same
+        # statement unless the words around it say otherwise, which the AI review works out.
+        _add_use(stream, original, mention, home.statement, home.context, [], home)
 
     names = " ".join(a.name.lower() for a in result.authorities)
     for quote in quotes:
@@ -561,15 +711,26 @@ def _attach(number: int, stream: Stream, text: str, mentions: list[_Mention], re
             continue
         if quote.text.lower().strip(" ,.") in names:
             continue
-        result.loose_quotes.append({"where": stream.label_at(quote.start), "text": _clean(quote.text)[:400]})
+        after = original[quote.end : quote.end + 160].split("\n")[0]
+        item = {
+            "where": stream.label_at(quote.start),
+            "text": _clean(quote.text)[:400],
+            "after": " ".join(after.split()) + ("…" if len(after) == 160 else ""),
+        }
+        if not any(item["text"] == other["text"] and item["where"] == other["where"] for other in result.loose_quotes):
+            result.loose_quotes.append(item)
+
+
+def _signal(text: str, start: int) -> str:
+    """The signal just before a citation, or "" when there is none."""
+    found = SIGNAL.search(text[max(0, start - 24) : start])
+    return re.sub(r"see e", "see, e", " ".join(found.group(1).lower().split())) if found else ""
 
 
 def _add_use(
     stream: Stream, original: str, mention: _Mention, proposition: str, context: str, quotes: list[str], group: _Group
 ) -> None:
     writing = OTHER_WRITING.search(mention.parenthetical[:80]) if mention.parenthetical else None
-    if mention.parenthetical and proposition:
-        proposition = f"{proposition} ({_clean(mention.parenthetical)})"
     mention.authority.uses.append(
         Use(
             stream.label_at(mention.start),
@@ -582,6 +743,8 @@ def _add_use(
             group.key,
             mention.start,
             writing.group(1).lower() if writing else "",
+            _clean(mention.parenthetical),
+            mention.signal,
         )
     )
 

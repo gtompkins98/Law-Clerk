@@ -7,9 +7,10 @@ import re
 ALWAYS = {
     *"v vs no nos mr mrs ms messrs dr prof hon rev sen rep eg ie cf id art sec et al supp stat reg cl ch".split(),
     *"pp p n nn fig figs ex exs op slip cert ann const amend appx app d j jj jan feb mar apr aug sept oct".split(),
-    *"nov dec rel dkt para paras vol approx".split(),
+    *"nov dec rel dkt para paras vol approx tit pt pts subd subdiv subpt subch subsec ser".split(),
 }
-# Words the Bluebook shortens in case names and court names. They count only when capitalized.
+# Words the Bluebook shortens in case names, court names, rules, statutes and court papers.
+# They count only when capitalized.
 CAPITALIZED = {
     *"acad acct admin admr admx adver advert agric all am amer ams ass assn assoc assocs atl auth auto ave".split(),
     *"bankr bd behav bhd bldg blvd bos broad bros brotherhd bus cablevision cas cath cent chem cir civ coal".split(),
@@ -25,6 +26,8 @@ CAPITALIZED = {
     *"subcomm sur sw sys tech techs tel telecomm telecomms telegr temp tp transcon transp trs tr twp unif".split(),
     *"univ util utils vill whol wrks wkrs wldwide workers".split(),
     *"ala alas ariz ark cal cali colo conn del fla ga haw ind kan ky la mass md me mich minn miss mo mont".split(),
+    *"rem pl pls evid juris crim prac jud sup loc restat gaz man trad gen laws".split(),
+    *"decl decls compl opp br mot resp stip answ ans interrog interrogs hrg ord mem memo dep aff".split(),
     *"neb nev okla or ore penn pa puget ri tenn tex va vt wash wis wyo phila balt".split(),
 }
 INITIALS = re.compile(r"(?:[A-Z]\.)*[A-Z]\.?$")
@@ -44,7 +47,9 @@ def _bare(word: str) -> str:
 def is_abbreviation(word: str) -> bool:
     """`word` ends with a period. Is the period part of it?"""
     word = word.strip('("“‘[')
-    last = re.split(r"[-/]", word)[-1]  # Ga.-Pac.
+    if INITIALS.match(word) or _bare(word) in ALWAYS:
+        return True
+    last = re.split(r"[-/.]", word.rstrip("."))[-1] + "."  # Ga.-Pac. and Fed.R.Civ.
     if INITIALS.match(last) or _bare(last) in ALWAYS:
         return True
     return last[:1].isupper() and _bare(last) in CAPITALIZED
@@ -53,14 +58,20 @@ def is_abbreviation(word: str) -> bool:
 def sentence_starts(text: str, protected: list[tuple[int, int]]) -> list[int]:
     starts = [0]
     for match in re.finditer(r"([.?!])([\"”’)\]]*)\s+(?=[\"“‘(\[]{0,3}[A-Z0-9])|\n", text):
+        if any(a <= match.start() < b - 1 for a, b in protected):
+            continue
         if match.group() != "\n":
-            if any(a <= match.start() < b - 1 for a, b in protected):
-                continue
             if match.group(1) == "." and not match.group(2):
                 word = re.search(r"\S+$", text[max(0, match.start() - 30) : match.start() + 1])
                 following = re.match(r"[A-Za-z]*", text[match.end() :])
                 opens = bool(following) and following.group().lower() in OPENERS  # type: ignore[union-attr]
-                if word and is_abbreviation(word.group()) and not (opens and _bare(word.group()) not in ALWAYS):
+                if re.match(r"\d[\d.-]*\(\w{1,3}\)", text[match.end() :]):
+                    continue  # no sentence starts "13(a)"
+                rule = re.search(
+                    r"\b(?:Civ|Crim|App|Bankr)\.\s*P\.$", text[max(0, match.start() - 12) : match.start() + 1]
+                )
+                closes = opens and word is not None and (bool(rule) or _bare(word.group()) not in ALWAYS)
+                if word and is_abbreviation(word.group()) and not closes:
                     continue
         starts.append(match.end())
     return starts
@@ -79,12 +90,20 @@ ENDS_PARTY = {*"inc ltd llc llp plc gmbh".split()}
 SIGNALS = {
     *"see also but cf accord compare with contra eg under as and while because whereas citing quoting".split(),
     *"in of for to by on at a an for".split(),
+    *"distinguishing overruling overruled reversing reversed affirming affirmed following abrogating abrogated".split(),
+    *"applying interpreting discussing noting adopting rejecting modifying vacating superseding cited quoted".split(),
+    *"relying explaining disagreeing criticizing".split(),
 }
+# What a table of authorities leaves in front of the next name: "........ 12 Plant v. Blazer".
+TABLE_PAGE = re.compile(
+    r"(?:(?:\.\s?){3,}|\)[\s.]*)(?:passim|[\divxl]+(?:\s*[,-]\s*[\divxl]+)*)\s+(?=[A-Z])|\bpassim\s+(?=[A-Z])"
+)
 
 
 def name_before(text: str, end: int, floor: int = 0) -> tuple[int, str] | None:
     """Read the case name that ends just before `end`. Returns where it starts, and the name."""
     floor = max(floor, end - 320, text.rfind("\n", 0, end) + 1)
+    floor = max([floor, *(m.end() for m in TABLE_PAGE.finditer(text, floor, end))])
     window = text[floor:end]
     stop = len(window.rstrip(" ,"))
     marks = [m for m in VERSUS.finditer(window, 0, stop)]

@@ -1,3 +1,5 @@
+import pytest
+
 from lawclerk.citations import extract
 from lawclerk.documents import read_document
 
@@ -123,3 +125,84 @@ def test_statement_starts_at_a_sentence_that_opens_with_a_bracketed_quotation():
 def test_sentence_of_statutes_supports_the_sentence_before_it():
     _, found = run("Patents need utility. See 35 U.S.C. § 101; Lanham Act § 43(a); 35 U.S.C. § 190.")
     assert {use.statement for a in found.values() for use in a.uses} == {"Patents need utility."}
+
+
+def listed(text):
+    return extract(read_document("a.txt", text.encode()))
+
+
+@pytest.mark.parametrize("cite", ["214 F.3d 770", "214 F.3rd 770", "214 Fed.3d 770", "214 F.3d. 770", "214 F.3d, 770"])
+def test_slips_in_a_reporter_do_not_lose_the_case(cite):
+    found = listed(
+        f"The rule has limits. Blue Co. v. Red, Inc., {cite}, 771 (6th Cir. 2000) (motion denied); "
+        "Law v. Oil Co., 299 F.2d 353, 355 (5th Cir. 1962) (motion granted)."
+    )
+    blue, law = found.authorities
+    assert blue.name == "Blue Co. v. Red, Inc." and blue.cites[0].startswith("214 F.3d")
+    assert blue.uses[0].statement == law.uses[0].statement == "The rule has limits."
+
+
+@pytest.mark.parametrize(
+    "cite, name",
+    [
+        ("Foo Corp. v. Bar LLC, No. 3:08-CV-1234, slip op. at 4 (N.D. Tex. Mar. 3, 2009)", "Foo Corp. v. Bar LLC"),
+        ("In re Foo, 12 Xyz. Rptr. 55, 57 (Tex. App. 1990)", "In re Foo"),
+        ("6 Charles A. Wright & Arthur R. Miller, Federal Practice & Procedure § 1417 (3d ed. 2010)", ""),
+        ("Restatement (Second) of Judgments § 22 (1982)", ""),
+        ("Tex. Civ. Prac. & Rem. Code § 16.069 (West 2008)", ""),
+    ],
+)
+def test_a_citation_the_app_cannot_check_is_still_listed(cite, name):
+    found = listed(f"The rule has limits. “It applies in every such case.” {cite}. More follows.")
+    [item] = found.authorities
+    assert item.name == name and item.unverifiable
+    assert cite.startswith(item.uses[0].cite[:40]) and not found.loose_quotes
+
+
+def test_dates_and_events_are_not_citations():
+    text = "Acme (founded in 2001) sued. In Foo v. Bar the court agreed (Order of 2009). Later (June 3, 2009) it ended."
+    assert not listed(text).authorities
+
+
+def test_names_leave_out_table_pages_and_words_such_as_distinguishing():
+    found = listed(
+        "TABLE OF AUTHORITIES\n\nOther v. Case, 1 F.3d 2 (5th Cir. 1990) ........ 12 "
+        "Plant v. Blazer, Inc., 598 F.2d 1357 (5th Cir. 1979) ........ 15\n\nARGUMENT\n\n"
+        "The test is loose. Plant v. Blazer, Inc., 598 F.2d 1357 (5th Cir. 1979) "
+        "(distinguishing United States v. Snider, 779 F.2d 1151 (6th Cir. 1985))."
+    )
+    assert [a.name for a in found.authorities] == ["Other v. Case", "Plant v. Blazer, Inc.", "United States v. Snider"]
+
+
+def test_a_loose_quotation_shows_what_follows_it():
+    [item] = listed("He said “the whole deal is over and done with.” Hr’g at page five.").loose_quotes
+    assert item["after"] == "Hr’g at page five."
+
+
+@pytest.mark.parametrize(
+    "before, cited",
+    [("Blue Co. v. Red, Inc., 214 Xyz.\n\n", "214 Xyz. 770, 771"), ("Some words that end here.\n\n", "770, 771")],
+)
+def test_the_end_of_a_broken_citation_is_listed(before, cited):
+    found = listed(
+        f"The rule has limits. {before}770, 771 (6th Cir. 2000) (motion denied); "
+        "Law v. Oil Co., 299 F.2d 353, 355 (5th Cir. 1962) (motion granted)."
+    )
+    [broken] = [a for a in found.authorities if a.unverifiable]
+    assert broken.cites[0].startswith(cited) and len(found.authorities) == 2
+
+
+def test_signals():
+    found = listed(
+        "One rule. Foo v. Bar, 1 F.3d 2 (5th Cir. 1990). Two rule. See Foo v. Baz, 3 F.3d 4 (5th Cir. 1991); "
+        "Foo v. Qux, 5 F.3d 6 (5th Cir. 1992); but see Foo v. Zed, 7 F.3d 8 (5th Cir. 1993). Three rule. "
+        "See e.g., Foo v. Yew, 9 F.3d 10 (5th Cir. 1994). Four rule. Cf. id. at 11."
+    )
+    signals = {a.name: [use.signal for use in a.uses] for a in found.authorities}
+    assert signals == {
+        "Foo v. Bar": [""],
+        "Foo v. Baz": ["see"],
+        "Foo v. Qux": ["see"],
+        "Foo v. Zed": ["but see"],
+        "Foo v. Yew": ["see, e.g.", "cf."],
+    }
