@@ -66,8 +66,14 @@ def test_pdf_joins_pages_and_removes_running_heads_and_page_numbers():
     pages[0][1], pages[2][1] = "Opening words of the brief go here", "tion in the third page of the brief"
     [stream] = read_document("a.pdf", pdf(pages))
     assert "Document 45" not in stream.text
-    assert "cita-tion that runs over" in stream.text
+    assert "ends with a citation that runs over" in stream.text
     assert stream.label_at(stream.text.index("tion that runs")) == "p. 2"
+
+
+def test_pdf_keeps_real_hyphens_at_line_ends():
+    lines = ["The mark is well-", "known to the public, and the inven-", "tion is known too, as everyone agrees well."]
+    [stream] = read_document("a.pdf", pdf([lines]))
+    assert "well-known to the public, and the invention is" in stream.text
 
 
 def test_pdf_line_numbers_are_removed():

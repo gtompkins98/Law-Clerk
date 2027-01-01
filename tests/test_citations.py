@@ -95,3 +95,31 @@ def test_agency_and_database_citations_are_marked_unverifiable():
 def test_quotation_without_a_case_is_listed():
     result, _ = run(f"A rule. {PHILLIPS}. Smith said “the widget was always blue.” (D.I. 45 at 3.)")
     assert [quote["text"] for quote in result.loose_quotes] == ["the widget was always blue."]
+
+
+def test_statement_is_the_briefs_own_words_and_shared_by_its_citations():
+    sentence = "The Court said that “terms matter,” and [b]riefly so"
+    text = f"Other text. {sentence}, see {PHILLIPS}; {ALICE}. See 35 U.S.C. § 112."
+    _, found = run(text)
+    uses = [use for authority in found.values() for use in authority.uses]
+    assert {use.statement for use in uses} == {sentence}
+    assert len({use.group for use in uses}) == 1
+
+
+def test_groups_follow_the_order_of_the_brief():
+    _, found = run(f"First rule here. {PHILLIPS}. Second rule here. {ALICE}. Third rule here. Id. at 218.")
+    uses = sorted((use for a in found.values() for use in a.uses), key=lambda use: use.group)
+    assert [use.statement for use in uses] == ["First rule here.", "Second rule here.", "Third rule here."]
+
+
+def test_statement_starts_at_a_sentence_that_opens_with_a_bracketed_quotation():
+    _, found = run(
+        f"Judges start there. “[T]he claims define the invention.” {PHILLIPS}. See 35 U.S.C. § 101; id. § 112."
+    )
+    statements = {use.statement for authority in found.values() for use in authority.uses}
+    assert statements == {"“[T]he claims define the invention.”"}
+
+
+def test_sentence_of_statutes_supports_the_sentence_before_it():
+    _, found = run("Patents need utility. See 35 U.S.C. § 101; Lanham Act § 43(a); 35 U.S.C. § 190.")
+    assert {use.statement for a in found.values() for use in a.uses} == {"Patents need utility."}

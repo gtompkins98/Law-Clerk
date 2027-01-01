@@ -209,6 +209,7 @@ class Checker:
             "quote": quote,
             "status": found.status,
             "passage": found.passage,
+            "sentence": found.sentence,
             "page": found.page,
             "kind": kind_label(found.kind) if found.kind else "",
             "separate": found.kind[:3] in ("030", "035", "040"),
@@ -257,8 +258,9 @@ def assess(record: Record) -> Record:
     """Add flags, an overall level and whether work remains. Used each time a report is shown."""
     flags: list[Record] = []
 
-    def flag(level: str, text: str) -> None:
-        flags.append({"level": level, "text": text})
+    def flag(level: str, text: str, use: int | None = None, topic: str = "") -> None:
+        """A flag about one use names it by position. The rest are about the authority itself."""
+        flags.append({"level": level, "text": text, "use": use, "topic": topic})
 
     if record["kind"] == "statute":
         status = record["section_status"]
@@ -286,7 +288,9 @@ def assess(record: Record) -> Record:
     if record.get("found") == "found" and record["text"] == "done" and not flags:
         matched = sum(len(use.get("quote_results", [])) for use in record["uses"])
         quotations = {0: "No quotations to compare.", 1: "Its quotation matches."}
-        flag("clear", f"The case exists. {quotations.get(matched, f'All {matched} quotations match.')}")
+        flag(
+            "clear", f"The case exists. {quotations.get(matched, f'All {matched} quotations match.')}", topic="summary"
+        )
 
     pending = "pending" in (record["lookup"], record["text"], record["ai"])
     level = min((f["level"] for f in flags), key=LEVELS.index, default="clear")
@@ -297,7 +301,14 @@ def assess(record: Record) -> Record:
     }
 
 
-def _assess_case(record: Record, flag: Callable[[str, str], None]) -> None:
+VERDICT_FLAGS = {
+    "does_not": ("problem", "The case may not support this point."),
+    "partly": ("look", "The case may support only part of this point."),
+    "unclear": ("look", "The AI model could not tell whether the case supports this point."),
+}
+
+
+def _assess_case(record: Record, flag: Callable[..., None]) -> None:
     case = record["case"]
     if record["name_match"] == "different":
         flag("problem", f"This citation belongs to a different case: {case['name']} ({case['date'][:4]}).")
@@ -311,36 +322,26 @@ def _assess_case(record: Record, flag: Callable[[str, str], None]) -> None:
     for cite in record["missing_cites"]:
         flag("look", f"No case was found at the parallel citation {cite}.")
 
-    for use in record["uses"]:
-        where = use["where"]
+    for number, use in enumerate(record["uses"]):
         for result in use.get("quote_results", []):
             short = _shorten(result["quote"])
             if result["status"] == "missing":
-                flag("problem", f"{where}: “{short}” was not found in the opinion.")
+                flag("problem", f"“{short}” was not found in the opinion.", number, "quote")
             elif result["status"] == "close":
-                flag("problem", f"{where}: “{short}” does not match the opinion word for word.")
+                flag("problem", f"“{short}” does not match the opinion word for word.", number, "quote")
             if result["wrong_page"]:
-                flag("look", f"{where}: “{short}” is on page {result['page']}, not {use['pin']}.")
+                flag("look", f"“{short}” is on page {result['page']}, not {use['pin']}.", number, "quote")
             if result["separate"] and not use["writing"]:
-                flag(
-                    "problem",
-                    f"{where}: “{short}” comes from a separate opinion "
-                    f"({result['kind'].lower()}), and the brief does not say so.",
-                )
+                kind = result["kind"].lower()
+                text = f"“{short}” comes from a separate opinion ({kind}), and the brief does not say so."
+                flag("problem", text, number, "quote")
         finding = use.get("finding")
-        if finding:
-            if finding.get("passage_failed"):
-                flag(
-                    "look",
-                    f"{where}: the AI model quoted language that is not in the opinion, "
-                    "so do not rely on its view here.",
-                )
-            elif finding["verdict"] == "does_not":
-                flag("problem", f"{where}: the case may not support this point.")
-            elif finding["verdict"] == "partly":
-                flag("look", f"{where}: the case may support only part of this point.")
-            elif finding["verdict"] == "unclear":
-                flag("look", f"{where}: the AI model could not tell whether the case supports this point.")
+        if finding and finding.get("passage_failed"):
+            text = "The AI model quoted language that is not in the opinion, so do not rely on its view here."
+            flag("look", text, number, "passage")
+        elif finding and finding["verdict"] in VERDICT_FLAGS:
+            level, text = VERDICT_FLAGS[finding["verdict"]]
+            flag(level, text, number, "support")
     if record["text"] == "unavailable":
         flag("unchecked", "CourtListener has no text for this opinion, so nothing beyond the citation was checked.")
     elif record["text"] == "failed":
