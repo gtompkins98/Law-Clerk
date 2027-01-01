@@ -390,3 +390,22 @@ def test_a_better_signal_is_suggested_only_when_it_helps(client, monkeypatch, si
     assert f"<signal>{signal.lower().strip(' ,') or 'none'}</signal>" in seen[0][1]
     assert case["uses"][0]["finding"]["signal"] == shown
     assert any("Another signal" in flag["text"] for flag in case["flags"]) == bool(shown)
+
+
+def test_a_report_made_under_older_rules_says_so(client, config):
+    check_id = start(client)
+    finish(client, check_id)
+    page = f"/checks/{check_id}"
+    assert "out of date" not in client.get(page).text and "Out of date" not in client.get("/").text
+    store = SqliteStore(config.data_dir / "test.db")
+    store.update_check(check_id, {"rules": 0})
+    assert "upload it again" in client.get(page).text and "Out of date" in client.get("/").text
+
+
+@pytest.mark.parametrize("has_signal", [True, False])
+def test_a_report_from_before_rules_were_numbered_is_sorted_out(client, config, has_signal):
+    store = SqliteStore(config.data_dir / "test.db")
+    use = {"where": "p. 1", "cite": "x"} | ({"signal": ""} if has_signal else {})
+    check = {"owner": "local", "title": "Old", "model": "", "status": "done", "created": "2027-01-01T00:00:00+00:00"}
+    store.create_check("old", check | {"count": 1}, [{"uses": [use]}])
+    assert ("upload it again" in client.get("/checks/old").text) is not has_signal

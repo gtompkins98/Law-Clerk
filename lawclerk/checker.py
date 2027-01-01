@@ -25,6 +25,9 @@ from .quotes import OpinionText, find_quote, pages_in_pin, parse_opinion
 from .store import Record, Store
 from .support import judge, kind_label, too_long
 
+# Raise this when a change would give a finished report different results, such as a new prompt or a
+# new way of reading citations. Reports made under a lower number are marked as out of date.
+RULES = 1
 MAX_TRIES = 3
 LEASE_SECONDS = 700
 

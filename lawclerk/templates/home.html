@@ -30,7 +30,7 @@
   {% for check in checks %}
   <li>
     <a href="/checks/{{ check.id }}">{{ check.title }}</a>
-    <span class="meta"><time datetime="{{ check.created }}">{{ check.created[:10] }}</time>, {{ check.count }} {{ "authority" if check.count == 1 else "authorities" }}{% if check.status != "done" %}, not finished{% endif %}</span>
+    <span class="meta"><time datetime="{{ check.created }}">{{ check.created[:10] }}</time>, {{ check.count }} {{ "authority" if check.count == 1 else "authorities" }}, {{ by_id[check.model].label if check.model in by_id else "no AI review" }}{% if check.status != "done" %}, not finished{% endif %}{% if check.outdated %}. <strong>Out of date</strong>{% endif %}</span>
     <button class="plain" data-delete="{{ check.id }}" data-title="{{ check.title }}">Delete</button>
   </li>
   {% endfor %}
