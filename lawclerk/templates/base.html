@@ -19,8 +19,16 @@
     </nav>
     {% endif %}
   </header>
+  {% if menu %}
+  <div class="layout">
+    {% include "menu.html" %}
+    <main>{{ self.main() }}</main>
+  </div>
+  {% else %}
   <main>{% block main %}{% endblock %}</main>
+  {% endif %}
   <script src="/static/common.js"></script>
+  {% if menu %}<script src="/static/pick.js"></script><script src="/static/menu.js"></script>{% endif %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

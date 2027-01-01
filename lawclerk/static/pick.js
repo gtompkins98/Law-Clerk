@@ -1,10 +1,10 @@
 "use strict";
 // Chrome and Edge can reopen the folder used last time for the same id, even after a restart.
 // Other browsers keep their own file window, and choose the folder themselves.
-const fileInput = document.getElementById("file");
 let picking = false;
 let usePicker = "showOpenFilePicker" in window;
-fileInput.addEventListener("click", async (event) => {
+async function pick(event) {
+  const fileInput = event.currentTarget;
   if (!usePicker) return;
   event.preventDefault();
   if (picking) return;
@@ -26,6 +26,7 @@ fileInput.addEventListener("click", async (event) => {
     const chosen = new DataTransfer();
     chosen.items.add(await handle.getFile());
     fileInput.files = chosen.files;
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
   } catch (error) {
     if (error.name !== "AbortError") {
       usePicker = false;
@@ -34,4 +35,5 @@ fileInput.addEventListener("click", async (event) => {
   } finally {
     picking = false;
   }
-});
+}
+for (const input of document.querySelectorAll("input[type=file]")) input.addEventListener("click", pick);

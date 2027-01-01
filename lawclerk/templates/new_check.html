@@ -11,7 +11,7 @@
   <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
   <p class="hint">Word, PDF or plain text, up to 25 MB. Law Clerk keeps the file until you delete it. To check one that is already here, open it from <a href="/">Clients</a>.</p>
   <label for="matter">File under</label>
-  <select id="matter" name="matter">{{ parts.place_options(places, place) }}</select>
+  <select id="matter" name="matter">{{ parts.place_options(places, tasks_in, place) }}</select>
   <p class="hint">Unfiled documents are listed on the Clients page, and you can move them later.</p>
   <label for="model">AI review</label>
   <select id="model" name="model">{{ parts.model_options("None: check citations and quotations only", models, providers, saved, chosen) }}</select>
@@ -21,4 +21,4 @@
   <p class="error" id="error" role="alert" hidden></p>
 </form>
 {% endblock %}
-{% block scripts %}<script src="/static/pick.js"></script><script src="/static/new_check.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/new_check.js"></script>{% endblock %}

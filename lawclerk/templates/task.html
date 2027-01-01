@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}{{ task.name }} · Law Clerk{% endblock %}
+{% block main %}
+{{ parts.trail(client, matter) }}
+<h1>{{ task.name }}</h1>
+<p class="error" id="error" role="alert" hidden></p>
+{% if documents %}{{ parts.document_list(documents, latest) }}{% else %}<p>No documents yet. Choose Add document in the menu to put one here.</p>{% endif %}
+<h2>Task details</h2>
+<form class="panel" data-send="/api/tasks/{{ task.id }}" data-method="PUT">
+  <label for="name">Task name</label>
+  <div class="row">
+    <input id="name" name="name" maxlength="200" autocomplete="off" value="{{ task.name }}">
+    <button type="submit">Save</button>
+  </div>
+</form>
+<p>{{ parts.delete("/api/tasks/" ~ task.id, "Delete this task", "Delete this task? Its documents stay in the matter.", "/open/matters/" ~ matter.id) }}</p>
+{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script>{% endblock %}

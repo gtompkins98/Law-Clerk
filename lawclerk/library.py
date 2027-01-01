@@ -1,6 +1,7 @@
-"""Clients, their matters, and the documents in each matter.
+"""Clients, their matters, the tasks in each matter, and the documents in each task.
 
-A document with no matter is "unfiled". A name the app made up is marked default_name, and only
+A document with no matter is "unfiled", and one in a matter can have no task yet. Documents kept before
+there were tasks have no "task" field, which means the same. A name the app made up is marked default_name, and only
 such names and blank details are ever filled in by AI, so nothing a person typed is replaced.
 """
 
@@ -33,6 +34,10 @@ class Library:
     def matters(self, client: str | None = None) -> list[Record]:
         found = self.store.list_items("matters", self.user)
         return sorted((m for m in found if client is None or m["client"] == client), key=lambda m: m["name"].casefold())
+
+    def tasks(self, matter: str | None = None) -> list[Record]:
+        found = self.store.list_items("tasks", self.user)
+        return sorted((t for t in found if matter is None or t["matter"] == matter), key=lambda t: t["name"].casefold())
 
     def documents(self, matter: str | None = None) -> list[Record]:
         found = self.store.list_items("documents", self.user)
@@ -73,12 +78,16 @@ class Library:
         blank = dict.fromkeys(DETAILS, "") | {"client": client, "ai": True, "ai_filled": {}, "note": ""}
         return self._add("matters", self._name(name, "New matter", self.matters(client)) | blank)
 
-    def add_document(self, matter: str, filename: str, data: bytes) -> Record:
+    def add_task(self, matter: str, name: str = "") -> Record:
+        return self._add("tasks", self._name(name, "New task", self.tasks(matter)) | {"matter": matter})
+
+    def add_document(self, matter: str, filename: str, data: bytes, task: str = "") -> Record:
         document: Record = {
             "id": secrets.token_urlsafe(12),
             "owner": self.user,
             "created": datetime.now(UTC).isoformat(),
             "matter": matter,
+            "task": task,
             "title": filename,
             "size": len(data),
         }
@@ -89,6 +98,9 @@ class Library:
 
     def rename_client(self, client: Record, name: str) -> None:
         self.store.update_item("clients", client["id"], self._renamed(client, name, "New client", self.clients()))
+
+    def rename_task(self, task: Record, name: str) -> None:
+        self.store.update_item("tasks", task["id"], self._renamed(task, name, "New task", self.tasks(task["matter"])))
 
     def change_matter(self, matter: Record, fields: Record) -> None:
         name = self._renamed(matter, fields["name"], "New matter", self.matters(fields["client"]))
@@ -155,12 +167,22 @@ class Library:
     def delete_document(self, document: Record) -> None:
         for check in self.checks(document["id"]):
             self.store.delete_check(check["id"])
+        self.store.delete_file(f"{document['id']}.png")
         self.store.delete_file(document["id"])
         self.store.delete_item("documents", document["id"])
+
+    def delete_task(self, task: Record) -> None:
+        """Its documents stay in the matter, with no task."""
+        for document in self.documents(task["matter"]):
+            if document.get("task") == task["id"]:
+                self.store.update_item("documents", document["id"], {"task": ""})
+        self.store.delete_item("tasks", task["id"])
 
     def delete_matter(self, matter: Record) -> None:
         for document in self.documents(matter["id"]):
             self.delete_document(document)
+        for task in self.tasks(matter["id"]):
+            self.store.delete_item("tasks", task["id"])
         self.store.delete_item("matters", matter["id"])
 
     def delete_client(self, client: Record) -> None:

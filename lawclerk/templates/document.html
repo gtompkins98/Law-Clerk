@@ -2,9 +2,10 @@
 {% import "parts.html" as parts %}
 {% block title %}{{ document.title }} · Law Clerk{% endblock %}
 {% block main %}
-{{ parts.trail(client, matter) }}
+{{ parts.trail(client, matter, none, task) }}
 <h1 class="file">{{ document.title }}</h1>
 <p class="meta">Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>. <a href="/documents/{{ document.id }}/file">Download</a></p>
+{% if unfilled %}<p class="hint"><a href="/matters/{{ matter.id }}">Some details of this matter are blank</a>. An AI model can fill them in from this document.</p>{% endif %}
 <p class="error" id="error" role="alert" hidden></p>
 
 <h2>Citation checks</h2>
@@ -21,11 +22,24 @@
   <button type="submit">{% if checks %}Check citations again{% else %}Check citations{% endif %}</button>
 </form>
 
+{% set here = (matter.id if matter else "") ~ ("/" ~ task.id if task else "") %}
+{% set others = (menu.tasks if matter else []) | rejectattr("id", "equalto", task.id if task else "") | list %}
+{% if others %}
+<h2>{% if task %}Move to another task{% else %}Move to a task{% endif %}</h2>
+<div class="moves">
+  {% for other in others %}
+  <form data-send="/api/documents/{{ document.id }}" data-method="PUT">
+    <input type="hidden" name="matter" value="{{ matter.id }}/{{ other.id }}">
+    <button type="submit" class="quiet">{{ other.name }}</button>
+  </form>
+  {% endfor %}
+</div>
+{% endif %}
 <h2>File under</h2>
 <form class="panel" data-send="/api/documents/{{ document.id }}" data-method="PUT" data-go="move">
-  <label for="matter">Matter</label>
+  <label for="matter">Client, matter and task</label>
   <div class="row">
-    <select id="matter" name="matter">{{ parts.place_options(places, place) }}</select>
+    <select id="matter" name="matter">{{ parts.place_options(places, tasks_in, here) }}</select>
     <button type="submit">Move</button>
   </div>
 </form>

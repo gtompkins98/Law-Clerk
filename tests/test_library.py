@@ -151,9 +151,9 @@ def test_documents_are_kept_moved_and_downloaded(client):
     made = new_matter(client, "Acme")
     sent = client.post("/api/checks", files={"file": ("Résumé “A”.txt", BRIEF.encode())}).json()
     document = sent["document"]
-    assert "Unfiled documents" in client.get("/").text
+    assert "<h2>Unfiled documents" in client.get("/").text
     assert client.put(f"/api/documents/{document}", json={"matter": made["matter"]}).status_code == 200
-    assert "Unfiled documents" not in client.get("/").text
+    assert "<h2>Unfiled documents" not in client.get("/").text
     assert f"/documents/{document}" in client.get(f"/matters/{made['matter']}").text
     file = client.get(f"/documents/{document}/file")
     assert file.content == BRIEF.encode() and file.headers["content-disposition"].startswith("attachment")

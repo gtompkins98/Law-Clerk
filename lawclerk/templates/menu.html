@@ -1,0 +1,59 @@
+{% import "parts.html" as parts %}
+{% macro dropdown(chosen, empty) %}
+<details class="dropdown" name="menu">
+  <summary><span>{{ chosen.name if chosen else empty }}</span></summary>
+  <div class="options">{{ caller() }}</div>
+</details>
+{% endmacro %}
+{% macro option(href, name, on, note="") %}
+<a href="{{ href }}" {% if on %}aria-current="true"{% endif %}><span>{{ name }}</span>{% if note %}<span class="count">{{ note }}</span>{% endif %}</a>
+{% endmacro %}
+{% macro adding(kind, path) %}
+<form class="row new" id="new-{{ kind }}" data-path="{{ path }}" hidden>
+  <input name="name" maxlength="200" autocomplete="off" aria-label="New {{ kind }} name" placeholder="New {{ kind }} name">
+  <button type="submit">Add</button>
+</form>
+{% endmacro %}
+{% macro new(kind) %}<button type="button" class="plain" data-new="new-{{ kind }}" aria-expanded="false" aria-label="New {{ kind }}">New</button>{% endmacro %}
+{% set at = menu %}
+<nav class="menu" aria-label="Client, matter and task">
+  <div class="level">
+    <div class="head"><span class="label">Client</span>{{ new("client") }}</div>
+    {% call dropdown(at.client, "Choose a client") %}
+    {% for item in at.clients %}{{ option("/open/clients/" ~ item.id, item.name, at.client and item.id == at.client.id) }}{% else %}<p>No clients yet</p>{% endfor %}
+    {% endcall %}
+    {{ adding("client", "/api/clients") }}
+  </div>
+  {% if at.client %}
+  <div class="level">
+    <div class="head"><span class="label">Matter</span>{% if at.matter %}<a href="/matters/{{ at.matter.id }}?task={{ at.task.id if at.task else "none" }}" aria-label="Matter details">Details</a>{% endif %}{{ new("matter") }}</div>
+    {% call dropdown(at.matter, "Choose a matter") %}
+    {% for item in at.matters if item.client == at.client.id %}{{ option("/open/matters/" ~ item.id, item.name, at.matter and item.id == at.matter.id) }}{% else %}<p>No matters yet</p>{% endfor %}
+    {% endcall %}
+    {{ adding("matter", "/api/clients/" ~ at.client.id ~ "/matters") }}
+  </div>
+  {% endif %}
+  {% if at.matter %}
+  <div class="level">
+    <div class="head"><span class="label">Task</span>{% if at.task %}<a href="/tasks/{{ at.task.id }}" aria-label="Task details">Details</a>{% endif %}{{ new("task") }}</div>
+    {% call dropdown(at.task, "No task yet") %}
+    {% for item in at.tasks %}{{ option("/open/tasks/" ~ item.id, item.name, at.task and item.id == at.task.id, parts.count(at.counts.get(item.id, 0), "document") | trim) }}{% endfor %}
+    {% if at.counts.get("") or not at.tasks %}{{ option("/open/matters/" ~ at.matter.id ~ "?task=none", "No task yet", not at.task, parts.count(at.counts.get("", 0), "document") | trim) }}{% endif %}
+    {% endcall %}
+    {{ adding("task", "/api/matters/" ~ at.matter.id ~ "/tasks") }}
+  </div>
+  {% endif %}
+  <p class="error" id="menu-error" role="alert" hidden></p>
+  {% if at.matter or at.show_unfiled %}
+  <div class="files">
+    <p class="label">{{ "Documents" if at.matter else "Unfiled documents" }}</p>
+    <div class="pages">
+      {% for item in (at.documents if at.matter else at.unfiled) %}
+      <a href="/documents/{{ item.id }}" {% if at.document and item.id == at.document.id %}aria-current="true"{% endif %}><img src="/documents/{{ item.id }}/thumbnail" alt="" loading="lazy"><span>{{ item.title }}</span></a>
+      {% endfor %}
+      <label class="add"><input type="file" id="menu-file" accept=".docx,.pdf,.txt" data-place="{{ at.matter.id if at.matter else "" }}{{ "/" ~ at.task.id if at.task else "" }}"><span id="menu-adding">Add document</span></label>
+    </div>
+  </div>
+  {% endif %}
+  <p class="foot"><a href="/unfiled" {% if at.show_unfiled %}aria-current="true"{% endif %}>Unfiled documents</a><span class="count">{{ at.unfiled | length }}</span></p>
+</nav>
