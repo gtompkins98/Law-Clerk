@@ -78,8 +78,22 @@ def other_series(cite: str) -> list[str]:
     return []
 
 
-def _slug(cite: str) -> str:
+def slug(cite: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", cite.lower()).strip("-")
+
+
+def load_opinions(store: Store, ids: list[str], courtlistener: Callable[[], CourtListener] | None) -> list[OpinionText]:
+    """The text of each opinion in a case, kept after the first time. With no courtlistener, only kept ones."""
+    opinions = []
+    for opinion_id in ids:
+        data = store.cache_get(f"opinions/{opinion_id}")
+        if data is None:
+            if not courtlistener:
+                raise CourtListenerError("The opinion is no longer stored.")
+            data = courtlistener().opinion(opinion_id)
+            store.cache_put(f"opinions/{opinion_id}", data)
+        opinions.append(parse_opinion(data["type"], data["html"], data["plain"]))
+    return sorted((o for o in opinions if o.text.strip()), key=lambda opinion: opinion.kind)
 
 
 class Checker:
@@ -137,7 +151,7 @@ class Checker:
             if record["lookup"] != "pending":
                 continue
             for cite in record.get("others") or record["cites"]:
-                cached = self.store.cache_get(f"citations/{_slug(cite)}")
+                cached = self.store.cache_get(f"citations/{slug(cite)}")
                 if cached:
                     known[cite] = cached
                 elif len(wanted) < LOOKUP_BATCH:
@@ -156,7 +170,7 @@ class Checker:
                 if cite in found:
                     known[cite] = asdict(found[cite])
                     if found[cite].status == 200:
-                        self.store.cache_put(f"citations/{_slug(cite)}", known[cite])
+                        self.store.cache_put(f"citations/{slug(cite)}", known[cite])
                 else:
                     # Sent but not recognized as a citation at all.
                     known[cite] = {"status": 400, "clusters": []}
@@ -221,17 +235,7 @@ class Checker:
     # --- Do the quotations match? ---------------------------------------------------
 
     def _opinions(self, record: Record, fetch: bool) -> list[OpinionText]:
-        opinions = []
-        for opinion_id in record["case"]["opinions"]:
-            data = self.store.cache_get(f"opinions/{opinion_id}")
-            if data is None:
-                if not fetch:
-                    raise CourtListenerError("The opinion is no longer stored.")
-                data = self._courtlistener().opinion(opinion_id)
-                self.store.cache_put(f"opinions/{opinion_id}", data)
-            opinions.append(parse_opinion(data["type"], data["html"], data["plain"]))
-        opinions = [opinion for opinion in opinions if opinion.text.strip()]
-        return sorted(opinions, key=lambda opinion: opinion.kind)
+        return load_opinions(self.store, record["case"]["opinions"], self._courtlistener if fetch else None)
 
     def _read(self, number: int, record: Record) -> Record:
         try:

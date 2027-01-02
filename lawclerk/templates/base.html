@@ -14,6 +14,7 @@
     <nav>
       <a href="/" {% if request.url.path == "/" %}aria-current="page"{% endif %}>Clients</a>
       <a href="/check" {% if request.url.path == "/check" %}aria-current="page"{% endif %}>Check citations</a>
+      <a href="/ask{% if menu and menu.matter %}?matter={{ menu.matter.id }}{% endif %}" {% if request.url.path == "/ask" %}aria-current="page"{% endif %}>Ask a legal question</a>
       <a href="/settings" {% if request.url.path == "/settings" %}aria-current="page"{% endif %}>Settings</a>
       {% if email %}<button class="plain" id="sign-out" title="{{ email }}">Sign out</button>{% endif %}
     </nav>

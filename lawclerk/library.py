@@ -48,6 +48,14 @@ class Library:
     def checks(self, document: str) -> list[Record]:
         return [check for check in self.store.list_checks(self.user) if check.get("document") == document]
 
+    def questions(self, matter: str | None = None, thread: str | None = None) -> list[Record]:
+        """Oldest first. A question and its follow-ups share a thread, named by the first one's id."""
+        found = self.store.list_items("questions", self.user)
+        return sorted(
+            (q for q in found if matter in (None, q["matter"]) and thread in (None, q["thread"])),
+            key=lambda q: q["created"],
+        )
+
     def ai_allowed(self, matter_id: str) -> bool:
         if not matter_id:
             return True
@@ -80,6 +88,12 @@ class Library:
 
     def add_task(self, matter: str, name: str = "") -> Record:
         return self._add("tasks", self._name(name, "New task", self.tasks(matter)) | {"matter": matter})
+
+    def add_question(self, fields: Record, thread: str = "") -> Record:
+        item = fields | {"id": secrets.token_urlsafe(12), "owner": self.user, "created": datetime.now(UTC).isoformat()}
+        item["thread"] = thread or item["id"]
+        self.store.save_item("questions", item["id"], item)
+        return item
 
     def add_document(self, matter: str, filename: str, data: bytes, task: str = "") -> Record:
         document: Record = {
@@ -178,7 +192,13 @@ class Library:
                 self.store.update_item("documents", document["id"], {"task": ""})
         self.store.delete_item("tasks", task["id"])
 
+    def delete_questions(self, questions: list[Record]) -> None:
+        # The first one goes last, because it is what the thread is listed by.
+        for question in reversed(questions):
+            self.store.delete_item("questions", question["id"])
+
     def delete_matter(self, matter: Record) -> None:
+        self.delete_questions(self.questions(matter["id"]))
         for document in self.documents(matter["id"]):
             self.delete_document(document)
         for task in self.tasks(matter["id"]):

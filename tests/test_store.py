@@ -97,3 +97,14 @@ def test_items_and_files_round_trip(store):
     store.delete_file("f1")
     store.delete_file("f1")
     assert store.get_file("f1") is None
+
+
+def test_questions_are_leased_like_checks(store):
+    store.save_item("questions", "q", {"id": "q", "owner": "me", "sources": [{"passages": [{"text": "a"}]}]})
+    assert store.lease("q", 60, "questions") and not store.lease("q", 60, "questions")
+    store.release("q", "questions")
+    assert store.lease("q", 60, "questions")
+    store.delete_item("questions", "q")
+    assert not store.lease("q", 60, "questions")
+    store.release("q", "questions")
+    assert store.get_item("questions", "q") is None

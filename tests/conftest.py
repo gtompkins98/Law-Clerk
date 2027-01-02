@@ -51,6 +51,37 @@ OPINIONS = {
     "21": {"type": "010combined", "html_with_citations": "", "plain_text": "The strength of the mark is one factor."},
 }
 
+# In the shape the search documentation shows.
+FOUND = [
+    {
+        "cluster_id": 1,
+        "caseName": "Phillips v. AWH Corp.",
+        "citation": ["75 U.S.P.Q.2d 1321", "415 F.3d 1303"],
+        "court_citation_string": "Fed. Cir.",
+        "court_id": "cafc",
+        "dateFiled": "2005-07-12",
+        "docketNumber": "03-1269",
+        "absolute_url": "/opinion/1/phillips/",
+        "sibling_ids": [11, 12],
+        "citeCount": 9000,
+        "status": "Published",
+        "opinions": [{"id": 11, "snippet": "the <mark>claims</mark> of a\n patent"}],
+    },
+    {
+        "cluster_id": 2,
+        "caseName": "Polaroid Corp. v. Polarad Electronics Corp.",
+        "citation": [],
+        "court_citation_string": "2d Cir.",
+        "dateFiled": "1961-02-28",
+        "docketNumber": "No. 123",
+        "absolute_url": "/opinion/2/polaroid/",
+        "sibling_ids": [21],
+        "citeCount": None,
+        "status": "Unpublished",
+        "opinions": [],
+    },
+]
+
 
 class FakeCourtListener:
     def __init__(self) -> None:
@@ -79,6 +110,8 @@ class FakeCourtListener:
                 )
                 offset += len(line) + 1
             return httpx.Response(200, json=rows)
+        if "/search/" in request.url.path:
+            return httpx.Response(200, json={"count": len(FOUND), "results": FOUND})
         if "/courts/" in request.url.path:
             return httpx.Response(200, json={"id": "scotus"})
         number = re.search(r"opinions/(\d+)/", request.url.path)

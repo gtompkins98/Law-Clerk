@@ -27,12 +27,12 @@ class Store(Protocol):
     def delete_check(self, check_id: str) -> None: ...
     def authorities(self, check_id: str) -> list[Record]: ...
     def save_authority(self, check_id: str, number: int, authority: Record) -> None: ...
-    def lease(self, check_id: str, seconds: float) -> bool:
-        """Claim a check so that two open tabs do not work on it at once."""
+    def lease(self, item_id: str, seconds: float, kind: str = "checks") -> bool:
+        """Claim a check, or a question, so that two open tabs do not work on it at once."""
         ...
 
-    def release(self, check_id: str) -> None: ...
-    # Clients, matters and documents. The kind is the name of the collection.
+    def release(self, item_id: str, kind: str = "checks") -> None: ...
+    # Clients, matters, tasks, documents and questions. The kind is the name of the collection.
     def save_item(self, kind: str, item_id: str, item: Record) -> None: ...
     def get_item(self, kind: str, item_id: str) -> Record | None: ...
     def list_items(self, kind: str, user: str) -> list[Record]: ...
@@ -105,16 +105,22 @@ class SqliteStore:
     def save_authority(self, check_id: str, number: int, authority: Record) -> None:
         self._put(f"authority/{check_id}/{number:05}", authority)
 
-    def lease(self, check_id: str, seconds: float) -> bool:
+    def lease(self, item_id: str, seconds: float, kind: str = "checks") -> bool:
         with self._lock:
-            check = self.get_check(check_id)
-            if check is None or check.get("lease", 0) > time.time():
+            item = self.get_check(item_id) if kind == "checks" else self.get_item(kind, item_id)
+            if item is None or item.get("lease", 0) > time.time():
                 return False
-            self.update_check(check_id, {"lease": time.time() + seconds})
+            self._set_lease(kind, item_id, time.time() + seconds)
             return True
 
-    def release(self, check_id: str) -> None:
-        self.update_check(check_id, {"lease": 0})
+    def _set_lease(self, kind: str, item_id: str, until: float) -> None:
+        if kind == "checks":
+            self.update_check(item_id, {"lease": until})
+        else:
+            self.update_item(kind, item_id, {"lease": until})
+
+    def release(self, item_id: str, kind: str = "checks") -> None:
+        self._set_lease(kind, item_id, 0)
 
     def save_item(self, kind: str, item_id: str, item: Record) -> None:
         self._put(f"{kind}/{item_id}", item)
@@ -214,8 +220,8 @@ class CloudStore:
     def save_authority(self, check_id: str, number: int, authority: Record) -> None:
         self._check(check_id).collection("authorities").document(f"{number:05}").set(authority)
 
-    def lease(self, check_id: str, seconds: float) -> bool:
-        reference = self._check(check_id)
+    def lease(self, item_id: str, seconds: float, kind: str = "checks") -> bool:
+        reference = self._db.collection(kind).document(item_id)
 
         @self._firestore.transactional
         def claim(transaction: Any) -> bool:
@@ -227,8 +233,8 @@ class CloudStore:
 
         return bool(claim(self._db.transaction()))
 
-    def release(self, check_id: str) -> None:
-        self.update_check(check_id, {"lease": 0})
+    def release(self, item_id: str, kind: str = "checks") -> None:
+        self.update_item(kind, item_id, {"lease": 0})
 
     def save_item(self, kind: str, item_id: str, item: Record) -> None:
         self._db.collection(kind).document(item_id).set(item)

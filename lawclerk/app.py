@@ -26,6 +26,7 @@ from .details import AREAS, read_details
 from .documents import DocumentError, read_document
 from .library import Library
 from .models import BY_ID, MODELS, PROVIDERS, ModelAccessError, ModelError, test_key
+from .research import MAX_READS, MAX_SEARCHES, Researcher, new_question
 from .store import CloudStore, Record, SqliteStore, Store
 from .thumbnail import first_page
 
@@ -68,6 +69,18 @@ class ModelChoice(BaseModel):
 
 class FillRequest(ModelChoice):
     document: str
+
+
+class NewQuestion(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)]
+    model: str
+    research: bool
+    matter: str = ""
+    thread: str = ""  # the question this one follows up on
+
+
+class QuestionStep(BaseModel):
+    finish: bool = False  # stop looking, and answer from what has been read
 
 
 def create_app(config: Config | None = None, store: Store | None = None) -> FastAPI:
@@ -158,6 +171,11 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     OwnedMatter = Annotated[Record, Depends(owned_matter)]
     OwnedTask = Annotated[Record, Depends(owned_task)]
     OwnedDocument = Annotated[Record, Depends(owned_document)]
+
+    def owned_question(question_id: str, books: Books) -> Record:
+        return find(books, "questions", question_id)
+
+    OwnedQuestion = Annotated[Record, Depends(owned_question)]
 
     @app.exception_handler(HTTPException)
     async def on_error(request: Request, error: HTTPException) -> Response:
@@ -497,6 +515,115 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         store.delete_check(check["id"])
         return {"ok": True}
 
+    # --- Legal questions ----------------------------------------------------------------
+
+    def threads(questions: list[Record]) -> list[Record]:
+        """The first question of each thread, with the number of follow-ups. The latest thread comes first."""
+        found: dict[str, Record] = {}
+        for question in questions:  # oldest first
+            if question["thread"] in found:
+                found[question["thread"]]["more"] += 1
+            elif question["thread"] == question["id"]:
+                found[question["id"]] = question | {"more": 0}
+        return list(reversed(found.values()))
+
+    @app.get("/ask")
+    def ask_page(request: Request, user: User, books: Books, matter: str = "") -> Response:
+        chosen = find(books, "matters", matter) if matter else None
+        names = {m["id"]: m["name"] for m in books.matters()}
+        return shell(
+            request,
+            "ask.html",
+            books,
+            matter=chosen,
+            place=matter,
+            threads=threads(books.questions()),
+            matter_names=names,
+            requests=MAX_SEARCHES + MAX_READS,
+            **choices(user),
+        )
+
+    @app.post("/api/questions")
+    def add_question(body: NewQuestion, user: User, books: Books) -> Record:
+        earlier: list[Record] = []
+        matter = body.matter
+        if body.thread:
+            matter = find(books, "questions", body.thread)["matter"]
+            earlier = books.questions(thread=body.thread)
+            if any(question["status"] != "done" for question in earlier):
+                raise HTTPException(400, "Wait for the last answer before you ask a follow-up.")
+        elif matter:
+            find(books, "matters", matter)
+        allow_ai(books, matter)
+        usable_model(user, body.model)
+        if body.research and not key_for(user, "courtlistener"):
+            raise HTTPException(400, "Add your CourtListener token in Settings first, or ask without CourtListener.")
+        question = books.add_question(new_question(body.text, body.model, body.research, matter, earlier), body.thread)
+        store.save_user(user, {"model": body.model})
+        return {"id": question["id"], "thread": question["thread"]}
+
+    def answered(question: Record) -> Record:
+        """What the page shows. The sources are the cases that were read."""
+        model = BY_ID.get(question["model"])
+        fields = ("id", "text", "research", "status", "message", "until", "log", "sources", "answer", "created")
+        return {k: question.get(k) for k in fields} | {"model": model.label if model else question["model"]}
+
+    @app.get("/questions/{question_id}")
+    def show_question(request: Request, question: OwnedQuestion, user: User, books: Books) -> Response:
+        if question["thread"] != question["id"]:
+            return RedirectResponse(f"/questions/{question['thread']}", 303)
+        matter = books.get("matters", question["matter"]) if question["matter"] else None
+        return shell(
+            request,
+            "question.html",
+            books,
+            matter=matter,
+            question=question,
+            ai=books.ai_allowed(question["matter"]),
+            last=books.questions(thread=question["id"])[-1],
+            **choices(user),
+        )
+
+    @app.get("/api/questions/{question_id}")
+    def read_question(question: OwnedQuestion, books: Books) -> list[Record]:
+        return [answered(q) for q in books.questions(thread=question["thread"])]
+
+    @app.post("/api/questions/{question_id}/step")
+    def step_question(body: QuestionStep, question: OwnedQuestion, user: User, books: Books) -> Record:
+        if question["status"] == "done":
+            return answered(question)
+        # The setting may have changed since the question was asked.
+        if not books.ai_allowed(question["matter"]):
+            text = "This matter is now set to no AI, so this question stopped."
+            store.update_item("questions", question["id"], {"status": "paused", "message": text})
+            return answered(question | {"status": "paused", "message": text})
+        if not store.lease(question["id"], LEASE_SECONDS, "questions"):
+            return answered(question) | {"busy": True}
+        try:
+            question = find(books, "questions", question["id"])  # another tab may have just moved it along
+            if question["status"] != "done":
+                if body.finish:
+                    question |= {"todo": [], "enough": True}
+                earlier = [q for q in books.questions(thread=question["thread"]) if q["created"] < question["created"]]
+                matter = books.get("matters", question["matter"]) if question["matter"] else None
+                Researcher(
+                    store,
+                    question,
+                    earlier,
+                    matter,
+                    lambda: courtlistener_for(user),
+                    lambda provider: model_key_for(user, provider),
+                ).step()
+        finally:
+            store.release(question["id"], "questions")
+        return answered(find(books, "questions", question["id"]))
+
+    @app.delete("/api/questions/{question_id}")
+    def delete_question(question: OwnedQuestion, books: Books) -> dict[str, bool]:
+        """Delete a question with its follow-ups."""
+        books.delete_questions(books.questions(thread=question["thread"]))
+        return {"ok": True}
+
     # --- Clients, matters and documents -------------------------------------------------
 
     def contents(document: Record) -> bytes:
@@ -568,6 +695,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             latest=latest_checks(user, documents),
             areas=AREAS,
             unfilled=books.unfilled(matter),
+            threads=threads(books.questions(matter["id"])),
             **choices(user),
         )
 

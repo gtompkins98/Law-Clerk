@@ -1,7 +1,7 @@
 # Law Clerk
 
 A web app for trademark and patent litigation in the federal courts. It keeps documents by client, matter
-and task, and checks the citations in a brief.
+and task, checks the citations in a brief, and answers legal questions.
 
 ## Clients, matters and documents
 
@@ -17,7 +17,8 @@ fill in the client, matter name, court, case number and kind of case. It fills i
 names, and marks what it filled in so you can correct it. If the document names a client you already have,
 the matter moves to that client.
 
-A matter set to "No AI" is never sent to an AI company, for filling in details or for checking citations.
+A matter set to "No AI" is never sent to an AI company, for filling in details, for checking citations or
+for a legal question.
 
 Deleting a client or matter deletes everything in it. Deleting a task keeps its documents in the matter. There
 is no undo.
@@ -42,15 +43,32 @@ It does not say whether a case is still good law. It cannot look up Westlaw or L
 citations, or PTAB and TTAB decisions, and it marks them "Not checked". It does not compare the court
 named in a citation with the deciding court.
 
+## Asking a legal question
+
+Type a question, pick an AI model, and choose whether it can use CourtListener.
+
+- **With CourtListener**, the model searches, picks up to 6 cases and reads each in full. The answer shows the
+  passages behind each paragraph. The app confirms that every passage is really in the opinion, and marks any
+  paragraph with no case behind it and any case the answer names but did not read.
+- **Without it**, the model answers from its own knowledge. It can be wrong or make up a case, and the page says so.
+
+You can ask follow-up questions, and file a question under a matter. The model is then told the matter's court
+and kind of case, but no names, and it does not read the matter's documents. It does not check whether a case
+is still good law, and it does not search statutes, rules, or PTAB and TTAB decisions.
+
+One question uses up to about 15 CourtListener requests, more when a case has separate opinions.
+
 ## What leaves the app
 
 | Sent to | What |
 | --- | --- |
-| CourtListener | Citations such as "517 U.S. 370", never the brief's words |
+| CourtListener, for a citation check | Citations such as "517 U.S. 370", never the brief's words |
+| CourtListener, for a legal question | Searches the AI model writes from your question. It is told to leave out names and identifying facts, but they can echo your words |
 | The AI company you choose | The opinion, plus the sentences around each citation |
 | The AI company you choose, when it fills in details | The beginning and end of the document (up to 12,000 characters) |
+| The AI company you choose, for a legal question | The question, any earlier ones it follows with their answers, the matter's court and kind of case, and the cases it reads |
 
-Uploaded files and reports stay until you delete them. Online they are in your Google Cloud project: files
+Uploaded files, reports, questions and answers stay until you delete them. Online they are in your Google Cloud project: files
 in the storage bucket, the rest in Firestore. On your own computer they are in `.data/`, and are not
 encrypted beyond what the computer itself does. Keys are encrypted before they are stored. Read each AI company's data retention terms before
 using it with confidential work. Claude Opus 5.6, for one, requires 30-day retention.

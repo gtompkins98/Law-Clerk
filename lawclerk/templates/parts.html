@@ -59,3 +59,24 @@
 {% macro count(number, word) %}{{ number }} {{ word }}{% if number != 1 %}s{% endif %}{% endmacro %}
 
 {% macro about(matter, areas) %}{{ [areas.get(matter.area, ""), matter.court, matter.case_number] | select | join(", ") }}{% endmacro %}
+
+{% macro question_list(threads, matter_names={}) %}
+<ul class="checks">
+  {% for question in threads %}
+  <li>
+    <a class="asked" href="/questions/{{ question.id }}">{{ question.text | truncate(160) }}</a>
+    <span class="meta">{% if question.matter in matter_names %}{{ matter_names[question.matter] }}. {% endif %}<time datetime="{{ question.created }}">{{ question.created[:10] }}</time>{% if question.more %}, {{ count(question.more, "follow-up") }}{% endif %}{% if question.status != "done" %}, not finished{% endif %}</span>
+    {{ delete("/api/questions/" ~ question.id, "Delete", "Delete it and its answers for good?") }}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro question_fields(models, providers, saved, chosen, research) %}
+<label class="tick"><input type="checkbox" id="research" {% if "courtlistener" not in saved %}disabled{% elif research %}checked{% endif %}> Look up cases on CourtListener</label>
+<p class="hint" id="with-cases" hidden>The AI model searches CourtListener, reads the cases it picks, and answers from them, with links. This takes a few minutes, longer on a free CourtListener account. The model’s searches go to CourtListener.</p>
+<p class="hint" id="without-cases">{% if "courtlistener" not in saved %}<a href="/settings">Add your CourtListener token in Settings</a> to turn this on. {% endif %}The AI model answers from its own knowledge and looks nothing up. It can get the law wrong or make up a case.</p>
+<label for="model">AI model</label>
+<select id="model" required>{{ model_options("Choose a model", models, providers, saved, chosen) }}</select>
+<p class="hint">It receives your question{% if caller %}{{ caller() }}{% endif %}, under your own account with that company.</p>
+{% endmacro %}
