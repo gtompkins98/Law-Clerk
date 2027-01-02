@@ -33,6 +33,6 @@
     <button type="submit">Add</button>
   </div>
 </form>
-<p>{{ parts.delete("/api/clients/" ~ client.id, "Delete this client", "Delete this client, " ~ (parts.count(matters | length, "matter") | trim) ~ " and " ~ (parts.count(counts.values() | sum, "document") | trim) ~ " for good?", "/") }}</p>
+<p>{{ parts.delete("/api/clients/" ~ client.id, "Delete this client", "Delete this client, " ~ (parts.count(matters | length, "matter") | trim) ~ " and " ~ (parts.count(total, "document") | trim) ~ " for good?", "/") }}</p>
 {% endblock %}
 {% block scripts %}<script src="/static/files.js"></script>{% endblock %}

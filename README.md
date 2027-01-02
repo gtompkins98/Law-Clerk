@@ -9,6 +9,10 @@ Each client has matters, each matter has tasks such as a motion, and each task h
 citation reports. The menu on the left chooses among them and shows the first page of each document. A document
 can also be in a matter with no task, or stay unfiled.
 
+"Add document" lists the client's other documents, with "New document" at the end. Choosing one from the list
+puts the same document, with the same reports, in the open task as well as where it was. If any matter it is in
+is set to "No AI", it is kept from AI everywhere. Deleting a matter keeps a document that is also in another.
+
 The picture of a PDF is its real first page. Word and text files have no fixed pages, so theirs is laid out
 from the document's own words and is only close.
 

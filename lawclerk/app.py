@@ -24,7 +24,7 @@ from .config import Config, from_environment
 from .courtlistener import CourtListener, CourtListenerAccessError, CourtListenerError
 from .details import AREAS, read_details
 from .documents import DocumentError, read_document
-from .library import Library
+from .library import Library, Place, places_of
 from .models import BY_ID, MODELS, PROVIDERS, ModelAccessError, ModelError, test_key
 from .store import CloudStore, Record, SqliteStore, Store
 from .thumbnail import first_page
@@ -60,6 +60,10 @@ class MatterUpdate(Named):
 
 class Placement(BaseModel):
     matter: str  # "", "new", a matter's id, or "matter/task"
+
+
+class Move(Placement):
+    source: str | None = None  # which of its places to move it from, if it has several
 
 
 class ModelChoice(BaseModel):
@@ -171,36 +175,80 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     # --- The menu on the left ------------------------------------------------------------
 
+    def written(place: Place) -> str:
+        """A place as it is written in an address or a form. See Placement."""
+        return "/".join(place) if place[1] else place[0]
+
+    def at(document: Record, place: Place | None) -> Record:
+        """The document with a query for its links, so that it opens in this place and not in its first."""
+        first = place is None or place == places_of(document)[0]
+        return document | {"query": "" if first or place is None else f"?in={written(place)}"}
+
     def menu(
-        books: Library, document: Record | None, client: Record | None, matter: Record | None, task: str | None
+        books: Library,
+        document: Record | None,
+        client: Record | None,
+        matter: Record | None,
+        task: str | None,
+        place: str,
     ) -> Record:
         """What is chosen in each dropdown, and the documents to show under them. A task of "" is "No task yet"."""
         clients, matters, tasks, documents = books.clients(), books.matters(), books.tasks(), books.documents()
         in_matter = {task["id"]: task["matter"] for task in tasks}
+        by_id = {m["id"]: m for m in matters}
+        names = {t["id"]: t["name"] for t in tasks}
+        spots: dict[str, list[Place]] = {}
         for item in documents:
-            # Older documents have no task, and a task can be deleted while something is being added to it.
-            item["task"] = item.get("task", "") if in_matter.get(item.get("task", "")) == item["matter"] else ""
+            # A task can be deleted while something is being added to it.
+            spots[item["id"]] = [(m, t if in_matter.get(t) == m else "") for m, t in places_of(item)]
         if document:
-            task = next((d["task"] for d in documents if d["id"] == document["id"]), "")
-            matter = next((m for m in matters if m["id"] == document["matter"]), None)
-        mine = [d for d in documents if matter and d["matter"] == matter["id"]]
+            known = spots.get(document["id"]) or [("", "")]
+            matter_id, task = next((p for p in known if written(p) == place), known[0])
+            matter = by_id.get(matter_id)
+        here = matter["id"] if matter else ""
+        mine = [(d, p) for d in documents for p in spots[d["id"]] if matter and p[0] == here]
         tasks_in = {m["id"]: [t for t in tasks if t["matter"] == m["id"]] for m in matters}
         choices = tasks_in.get(matter["id"], []) if matter else []
         if task is None or (task and in_matter.get(task) != (matter or {}).get("id")):
-            task = mine[0]["task"] if mine else choices[0]["id"] if choices else ""
+            task = mine[0][1][1] if mine else choices[0]["id"] if choices else ""
         unfiled = [d for d in documents if not d["matter"]]
         counts: dict[str, int] = {}
-        for item in mine:
-            counts[item["task"]] = counts.get(item["task"], 0) + 1
+        for _, spot in mine:
+            counts[spot[1]] = counts.get(spot[1], 0) + 1
+        chosen = next((c for c in clients if c["id"] == matter["client"]), None) if matter else client
+        shown = [at(d, p) for d, p in mine if p[1] == task]
+        # What Add document offers: the client's other documents. With no task chosen, this matter's are already in it.
+        skip = {d["id"] for d, p in mine if not task or p[1] == task}
+        reuse = []
+        for item in documents:
+            if matter is None:
+                break
+            theirs = [p for p in spots[item["id"]] if p[0] in by_id and by_id[p[0]]["client"] == matter["client"]]
+            if theirs and item["id"] not in skip:
+                m, t = theirs[0]
+                label = " › ".join([by_id[m]["name"], *([names[t]] if t else [])])
+                blocked = item.get("no_ai") or not all(by_id[p[0]]["ai"] for p in spots[item["id"]] if p[0] in by_id)
+                reuse.append({"id": item["id"], "title": item["title"], "where": label, "no_ai": blocked})
+        elsewhere = [
+            {
+                "name": " › ".join([by_id[m]["name"], *([names[t]] if t else [])]),
+                "query": f"?in={written((m, t))}",
+            }
+            for m, t in (spots.get(document["id"], []) if document else [])
+            if m in by_id and (m, t) != (here, task)
+        ]
         return {
             "clients": clients,
             "matters": matters,
             "tasks": choices,
-            "client": next((c for c in clients if c["id"] == matter["client"]), None) if matter else client,
+            "client": chosen,
             "matter": matter,
             "task": next((t for t in choices if t["id"] == task), None),
             "counts": counts,
-            "documents": [d for d in mine if d["task"] == task],
+            "documents": shown,
+            "reuse": reuse,
+            "elsewhere": elsewhere,
+            "place": written((here, task)),
             "unfiled": unfiled,
             "document": document,
             "tasks_in": tasks_in,
@@ -219,8 +267,8 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         **context: Any,
     ) -> HTMLResponse:
         """A page with the menu beside it."""
-        chosen = menu(books, document, client, matter, task)
-        chosen["show_unfiled"] = show_unfiled or bool(document and not document["matter"])
+        chosen = menu(books, document, client, matter, task, request.query_params.get("in", ""))
+        chosen["show_unfiled"] = show_unfiled or bool(document and not chosen["matter"])
         given = {"document": document, "client": chosen["client"], "matter": chosen["matter"], "task": chosen["task"]}
         return page(
             request, name, menu=chosen, places=chosen["places"], tasks_in=chosen["tasks_in"], **given, **context
@@ -366,9 +414,14 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         if not key_for(user, BY_ID[model].provider):
             raise HTTPException(400, f"Add your {PROVIDERS[BY_ID[model].provider]} key in Settings first.")
 
-    def allow_ai(books: Library, matter_id: str) -> None:
-        if not books.ai_allowed(matter_id):
-            raise HTTPException(400, "This matter is set to no AI, so nothing was sent.")
+    NO_AI = "This matter is set to no AI, so nothing was sent."
+
+    def allow_ai(books: Library, document: Record) -> None:
+        if not books.ai_allowed_for(document):
+            shared = document.get("also") or document.get("no_ai")
+            raise HTTPException(
+                400, "This document is also from a matter set to no AI, so nothing was sent." if shared else NO_AI
+            )
 
     def read_upload(file: UploadFile) -> tuple[str, bytes]:
         data = file.file.read(MAX_UPLOAD + 1)
@@ -425,7 +478,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         if model:
             usable_model(user, model)
             if not allowed:
-                allow_ai(books, matter)
+                raise HTTPException(400, NO_AI)
         filename, data = read_upload(file)
         found = citations_in(filename, data)  # before anything is saved, in case the file is no use
         matter, task = placed(books, place)
@@ -440,9 +493,9 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def check_document(body: ModelChoice, document: OwnedDocument, user: User, books: Books) -> Record:
         if body.model:
             usable_model(user, body.model)
-            allow_ai(books, document["matter"])
+            allow_ai(books, document)
         check_id = begin(user, document, citations_in(document["title"], contents(document)), body.model)
-        if books.ai_allowed(document["matter"]):
+        if books.ai_allowed_for(document):
             store.save_user(user, {"model": body.model})
         return {"id": check_id}
 
@@ -474,7 +527,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             return report(check)
         # The setting may have changed, or the document moved, since the check began.
         document = store.get_item("documents", check["document"]) if check.get("document") else None
-        if check["model"] and document and not Library(store, user).ai_allowed(document["matter"]):
+        if check["model"] and document and not Library(store, user).ai_allowed_for(document):
             text = "This matter is now set to no AI, so this check stopped. Start a new one without AI review."
             store.update_check(check["id"], {"status": "paused", "message": text})
             return report(check | {"status": "paused", "message": text})
@@ -510,7 +563,8 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         documents = books.documents()
         counts: dict[str, int] = {}
         for document in documents:
-            counts[document["matter"]] = counts.get(document["matter"], 0) + 1
+            for matter in {matter for matter, _ in places_of(document)}:
+                counts[matter] = counts.get(matter, 0) + 1
         unfiled = [document for document in documents if not document["matter"]]
         return shell(
             request,
@@ -534,8 +588,12 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     @app.get("/clients/{client_id}")
     def show_client(request: Request, client: OwnedClient, books: Books) -> Response:
         matters = books.matters(client["id"])
-        counts = {matter["id"]: len(books.documents(matter["id"])) for matter in matters}
-        return shell(request, "client.html", books, client=client, matters=matters, counts=counts, areas=AREAS)
+        inside = {matter["id"]: {d["id"] for d in books.documents(matter["id"])} for matter in matters}
+        counts = {matter: len(found) for matter, found in inside.items()}
+        total = len(set().union(*inside.values()))
+        return shell(
+            request, "client.html", books, client=client, matters=matters, counts=counts, total=total, areas=AREAS
+        )
 
     @app.put("/api/clients/{client_id}")
     def rename_client(body: Named, client: OwnedClient, books: Books) -> dict[str, bool]:
@@ -555,7 +613,13 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def show_matter(
         request: Request, matter: OwnedMatter, user: User, books: Books, task: str | None = None
     ) -> Response:
-        documents = books.documents(matter["id"])
+        names = {t["id"]: t["name"] for t in books.tasks(matter["id"])}
+        documents = []
+        only_here = 0
+        for document in books.documents(matter["id"]):
+            here = [p for p in places_of(document) if p[0] == matter["id"]]
+            only_here += len(here) == len(places_of(document))
+            documents.append(at(document, here[0]) | {"label": ", ".join(names[t] for _, t in here if t in names)})
         return shell(
             request,
             "matter.html",
@@ -564,7 +628,7 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
             task="" if task == "none" else task,
             clients=books.clients(),
             documents=documents,
-            task_names={t["id"]: t["name"] for t in books.tasks(matter["id"])},
+            only_here=only_here,
             latest=latest_checks(user, documents),
             areas=AREAS,
             unfilled=books.unfilled(matter),
@@ -602,7 +666,8 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     @app.get("/tasks/{task_id}")
     def show_task(request: Request, task: OwnedTask, user: User, books: Books) -> Response:
-        documents = [d for d in books.documents(task["matter"]) if d.get("task") == task["id"]]
+        here = (task["matter"], task["id"])
+        documents = [at(d, here) for d in books.documents(task["matter"]) if here in places_of(d)]
         return shell(
             request,
             "task.html",
@@ -627,27 +692,33 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     # Each opens the newest document in what was chosen, or its own page when it has none.
 
+    def opened(document: Record, place: Place) -> Response:
+        return RedirectResponse(f"/documents/{document['id']}{at(document, place)['query']}", 303)
+
     @app.get("/open/clients/{client_id}")
     def open_client(client: OwnedClient, books: Books) -> Response:
         matters = [matter["id"] for matter in books.matters(client["id"])]
-        newest = next((d for d in books.documents() if d["matter"] in matters), None)
-        if newest:
-            return RedirectResponse(f"/documents/{newest['id']}", 303)
+        for document in books.documents():
+            for place in places_of(document):
+                if place[0] in matters:
+                    return opened(document, place)
         return RedirectResponse(f"/matters/{matters[0]}" if matters else f"/clients/{client['id']}", 303)
 
     @app.get("/open/matters/{matter_id}")
     def open_matter(matter: OwnedMatter, books: Books, task: str = "") -> Response:
         """With task=none, only the documents that have no task."""
         known = {t["id"] for t in books.tasks(matter["id"])}
-        documents = [d for d in books.documents(matter["id"]) if task != "none" or d.get("task") not in known]
-        if documents:
-            return RedirectResponse(f"/documents/{documents[0]['id']}", 303)
+        for document in books.documents(matter["id"]):
+            for place in places_of(document):
+                if place[0] == matter["id"] and (task != "none" or place[1] not in known):
+                    return opened(document, place)
         return RedirectResponse(f"/matters/{matter['id']}{'?task=none' if task == 'none' else ''}", 303)
 
     @app.get("/open/tasks/{task_id}")
     def open_task(task: OwnedTask, books: Books) -> Response:
-        newest = next((d for d in books.documents(task["matter"]) if d.get("task") == task["id"]), None)
-        return RedirectResponse(f"/documents/{newest['id']}" if newest else f"/tasks/{task['id']}", 303)
+        here = (task["matter"], task["id"])
+        newest = next((d for d in books.documents(task["matter"]) if here in places_of(d)), None)
+        return opened(newest, here) if newest else RedirectResponse(f"/tasks/{task['id']}", 303)
 
     @app.get("/unfiled")
     def open_unfiled(request: Request, books: Books) -> Response:
@@ -660,10 +731,10 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
     def fill_matter(body: FillRequest, matter: OwnedMatter, user: User, books: Books) -> Record:
         """Have an AI model read a document in the matter and fill in whatever is still blank."""
         document = find(books, "documents", body.document)
-        if document["matter"] != matter["id"]:
+        if matter["id"] not in {m for m, _ in places_of(document)}:
             raise HTTPException(400, "That document is in a different matter.")
         usable_model(user, body.model)
-        allow_ai(books, matter["id"])
+        allow_ai(books, document)
         model = BY_ID[body.model]
         try:
             streams = read_document(document["title"], contents(document))
@@ -679,15 +750,18 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
 
     @app.get("/documents/{document_id}")
     def show_document(request: Request, document: OwnedDocument, user: User, books: Books) -> Response:
-        matter = books.get("matters", document["matter"]) if document["matter"] else None
+        ai = books.ai_allowed_for(document)
+        inside = request.query_params.get("in", "").split("/")[0]
+        matters = [m for m, _ in places_of(document)]
+        matter = books.get("matters", inside if inside in matters else matters[0] or "-")
         return shell(
             request,
             "document.html",
             books,
             document=document,
             checks=listed(books.checks(document["id"])),
-            ai=books.ai_allowed(document["matter"]),
-            unfilled=bool(matter and matter["ai"] and books.unfilled(matter)),
+            ai=ai,
+            unfilled=bool(matter and ai and books.unfilled(matter)),
             **choices(user),
         )
 
@@ -712,10 +786,31 @@ def create_app(config: Config | None = None, store: Store | None = None) -> Fast
         return Response(picture, media_type="image/png")
 
     @app.put("/api/documents/{document_id}")
-    def move_document(body: Placement, document: OwnedDocument, books: Books) -> Record:
-        matter, task = placed(books, body.matter)
-        store.update_item("documents", document["id"], {"matter": matter, "task": task})
-        return {"matter": matter}
+    def move_document(body: Move, document: OwnedDocument, books: Books) -> Record:
+        places = places_of(document)
+        source = next((p for p in places if written(p) == body.source), None) if body.source else places[0]
+        if source is None:
+            raise HTTPException(409, "This document is no longer there. Reload the page.")
+        if not body.matter and len(places) > 1:
+            raise HTTPException(400, "This document is in other places too. Remove it from this one instead.")
+        target = placed(books, body.matter)
+        books.move(document, source, target)
+        return {"matter": target[0], "place": written(target)}
+
+    @app.post("/api/documents/{document_id}/places")
+    def reuse_document(body: Placement, document: OwnedDocument, books: Books) -> Record:
+        """Put a document in one more place. It is the same document there, with the same reports."""
+        if body.matter in ("", "new"):
+            raise HTTPException(400, "Choose a matter first.")
+        place = placed(books, body.matter)
+        books.set_places(document, [*places_of(document), place])
+        return {"place": written(place)}
+
+    @app.delete("/api/documents/{document_id}/places")
+    def remove_from_place(place: str, document: OwnedDocument, books: Books) -> dict[str, bool]:
+        if not books.leave(document, [p for p in places_of(document) if written(p) == place]):
+            raise HTTPException(400, "This is the only place this document is in.")
+        return {"ok": True}
 
     @app.delete("/api/documents/{document_id}")
     def delete_document(document: OwnedDocument, books: Books) -> dict[str, bool]:
