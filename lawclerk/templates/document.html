@@ -2,14 +2,16 @@
 {% import "parts.html" as parts %}
 {% block title %}{{ document.title }} · Law Clerk{% endblock %}
 {% block main %}
+{% set query = "?in=" ~ menu.place if menu.elsewhere else "" %}
 {{ parts.trail(client, matter, none, task) }}
 <h1 class="file">{{ document.title }}</h1>
 <p class="meta">Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>. <a href="/documents/{{ document.id }}/file">Download</a></p>
+{% if menu.elsewhere %}<p class="hint">Also in {% for other in menu.elsewhere %}<a href="/documents/{{ document.id }}{{ other.query }}">{{ other.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}. It is the same document in each, with the same reports.</p>{% endif %}
 {% if unfilled %}<p class="hint"><a href="/matters/{{ matter.id }}">Some details of this matter are blank</a>. An AI model can fill them in from this document.</p>{% endif %}
 <p class="error" id="error" role="alert" hidden></p>
 
 <h2>Citation checks</h2>
-{% if checks %}{{ parts.check_list(checks, by_id) }}{% endif %}
+{% if checks %}{{ parts.check_list(checks, by_id, query) }}{% endif %}
 <form class="panel" data-send="/api/documents/{{ document.id }}/checks" data-method="POST" data-go="check">
   {% if ai %}
   <label for="model">AI review</label>
@@ -17,19 +19,18 @@
   <p class="hint">The AI model receives the sentences around each citation, under your own account with that company.</p>
   {% else %}
   <input type="hidden" name="model" value="">
-  <p class="hint">This matter is set to no AI, so only citations and quotations are checked.</p>
+  <p class="hint">{% if document.also or document.no_ai %}This document is also from a matter set to no AI{% else %}This matter is set to no AI{% endif %}, so only citations and quotations are checked.</p>
   {% endif %}
   <button type="submit">{% if checks %}Check citations again{% else %}Check citations{% endif %}</button>
 </form>
 
-{% set here = (matter.id if matter else "") ~ ("/" ~ task.id if task else "") %}
 {% set others = (menu.tasks if matter else []) | rejectattr("id", "equalto", task.id if task else "") | list %}
 {% if others %}
 <h2>{% if task %}Move to another task{% else %}Move to a task{% endif %}</h2>
 <div class="moves">
   {% for other in others %}
-  <form data-send="/api/documents/{{ document.id }}" data-method="PUT">
-    <input type="hidden" name="matter" value="{{ matter.id }}/{{ other.id }}">
+  <form data-send="/api/documents/{{ document.id }}" data-method="PUT" data-go="move">
+    <input type="hidden" name="matter" value="{{ matter.id }}/{{ other.id }}"><input type="hidden" name="source" value="{{ menu.place }}">
     <button type="submit" class="quiet">{{ other.name }}</button>
   </form>
   {% endfor %}
@@ -37,12 +38,14 @@
 {% endif %}
 <h2>File under</h2>
 <form class="panel" data-send="/api/documents/{{ document.id }}" data-method="PUT" data-go="move">
+  <input type="hidden" name="source" value="{{ menu.place }}">
   <label for="matter">Client, matter and task</label>
   <div class="row">
-    <select id="matter" name="matter">{{ parts.place_options(places, tasks_in, here) }}</select>
+    <select id="matter" name="matter">{{ parts.place_options(places, tasks_in, menu.place) }}</select>
     <button type="submit">Move</button>
   </div>
 </form>
-<p>{{ parts.delete("/api/documents/" ~ document.id, "Delete this document", "Delete it and its reports for good?", ("/matters/" ~ matter.id) if matter else "/") }}</p>
+{% if menu.elsewhere %}<p>{{ parts.delete("/api/documents/" ~ document.id ~ "/places?place=" ~ menu.place, "Remove from this " ~ ("task" if task else "matter"), "Remove it here? It stays in its other places.", "/open/tasks/" ~ task.id if task else "/open/matters/" ~ matter.id) }}</p>{% endif %}
+<p>{{ parts.delete("/api/documents/" ~ document.id, "Delete this document", parts.sure(document), ("/matters/" ~ matter.id) if matter else "/") }}</p>
 {% endblock %}
 {% block scripts %}<script src="/static/files.js"></script>{% endblock %}

@@ -32,11 +32,13 @@
 <button type="button" class="plain" data-delete="{{ path }}" data-sure="{{ contents }}" data-after="{{ after }}">{{ label }}</button>
 {% endmacro %}
 
-{% macro check_list(checks, by_id) %}
+{% macro sure(document) %}{% if document.also %}Delete it and its reports for good, everywhere it is used?{% else %}Delete it and its reports for good?{% endif %}{% endmacro %}
+
+{% macro check_list(checks, by_id, query="") %}
 <ul class="checks">
   {% for check in checks %}
   <li>
-    <a href="/checks/{{ check.id }}">{{ check.title }}</a>
+    <a href="/checks/{{ check.id }}{{ query }}">{{ check.title }}</a>
     <span class="meta"><time datetime="{{ check.created }}">{{ check.created[:10] }}</time>, {{ check.count }} {{ "authority" if check.count == 1 else "authorities" }}, {{ by_id[check.model].label if check.model in by_id else "no AI review" }}{% if check.status != "done" %}, not finished{% endif %}{% if check.outdated %}. <strong>Out of date</strong>{% endif %}</span>
     {{ delete("/api/checks/" ~ check.id, "Delete") }}
   </li>
@@ -44,13 +46,13 @@
 </ul>
 {% endmacro %}
 
-{% macro document_list(documents, latest, tasks={}) %}
+{% macro document_list(documents, latest) %}
 <ul class="checks">
   {% for document in documents %}
   <li>
-    <a href="/documents/{{ document.id }}">{{ document.title }}</a>
-    <span class="meta">{% if document.task in tasks %}{{ tasks[document.task] }}. {% endif %}Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>{% if document.id in latest %}{% set check = latest[document.id] %}. <a href="/checks/{{ check.id }}">{{ "Latest report" if check.status == "done" else "Unfinished report" }}</a>{% if check.outdated %} (<strong>Out of date</strong>){% endif %}{% endif %}</span>
-    {{ delete("/api/documents/" ~ document.id, "Delete", "Delete it and its reports for good?") }}
+    <a href="/documents/{{ document.id }}{{ document.query }}">{{ document.title }}</a>
+    <span class="meta">{% if document.label %}{{ document.label }}. {% endif %}Added <time datetime="{{ document.created }}">{{ document.created[:10] }}</time>{% if document.id in latest %}{% set check = latest[document.id] %}. <a href="/checks/{{ check.id }}{{ document.query }}">{{ "Latest report" if check.status == "done" else "Unfinished report" }}</a>{% if check.outdated %} (<strong>Out of date</strong>){% endif %}{% endif %}</span>
+    {{ delete("/api/documents/" ~ document.id, "Delete", sure(document)) }}
   </li>
   {% endfor %}
 </ul>
