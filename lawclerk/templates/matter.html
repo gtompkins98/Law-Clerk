@@ -39,6 +39,10 @@
 </details>
 {% endif %}
 
+<h2>Legal questions</h2>
+{% if threads %}{{ parts.question_list(threads) }}{% endif %}
+<p>{% if matter.ai %}<a href="/ask?matter={{ matter.id }}">Ask a legal question</a>{% else %}This matter is set to no AI, so questions cannot be asked in it.{% endif %}</p>
+
 <h2>Matter details</h2>
 <form class="panel fields" data-send="/api/matters/{{ matter.id }}" data-method="PUT">
   <label for="client">Client</label>
@@ -68,6 +72,6 @@
   <p class="hint">Either way, a citation check sends citations such as “517 U.S. 370” to CourtListener, never the document’s words.</p>
   <button type="submit">Save details</button>
 </form>
-<p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(only_here, "document") | trim) ~ " for good?" ~ (" Documents also in another matter stay there." if only_here < documents | length else ""), ("/clients/" ~ client.id) if client else "/") }}</p>
+<p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(only_here, "document") | trim) ~ (" and " ~ (parts.count(threads | length, "legal question") | trim) if threads else "") ~ " for good?" ~ (" Documents also in another matter stay there." if only_here < documents | length else ""), ("/clients/" ~ client.id) if client else "/") }}</p>
 {% endblock %}
 {% block scripts %}<script src="/static/files.js"></script>{% endblock %}

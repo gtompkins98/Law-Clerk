@@ -9,6 +9,7 @@ import pytest
 
 from lawclerk.models import MODELS, ModelAccessError, ModelError, ask
 from lawclerk.models import test_key as check_key
+from lawclerk.research import Answer, Notes, Plan
 from lawclerk.support import Findings
 
 ANSWER = {
@@ -100,6 +101,17 @@ def test_every_model_can_answer(server, model):
     assert "the-key" in json.dumps(headers) and "the-key" not in path
     if model.provider != "anthropic":
         assert body["store"] is False
+
+
+@pytest.mark.parametrize("model", [MODELS[0], MODELS[3], MODELS[5]], ids=lambda m: m.provider)
+def test_every_provider_takes_the_shapes_for_legal_questions(server, model):
+    for shape, answer in [
+        (Plan, {"searches": [], "citations": ["517 U.S. 370"], "read": [1]}),
+        (Notes, {"useful": True, "court": "", "notes": "x", "passages": [{"text": "x", "speaker": "this_court"}]}),
+        (Answer, {"short_answer": "x", "points": [{"text": "x", "support": ["1.1"]}], "caution": ""}),
+    ]:
+        server.reply = replies(model.provider, json.dumps(answer))
+        assert ask(model, "k", "s", "p", shape).model_dump() == answer
 
 
 @pytest.mark.parametrize("model", [MODELS[0], MODELS[3], MODELS[5]], ids=lambda m: m.provider)

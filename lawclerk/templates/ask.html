@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}Ask a legal question · Law Clerk{% endblock %}
+{% block main %}
+<h1>Ask a legal question</h1>
+<form id="ask" class="panel">
+  <label for="text">Question</label>
+  <textarea id="text" maxlength="20000" required></textarea>
+  <label for="matter">File under</label>
+  <select id="matter">
+    <option value="">No matter</option>
+    {% for client, matters in places if matters %}
+    <optgroup label="{{ client.name }}">
+      {% for item in matters %}<option value="{{ item.id }}" {% if item.id == place %}selected{% endif %} {% if not item.ai %}data-no-ai{% endif %}>{{ item.name }}{% if not item.ai %} (no AI){% endif %}</option>{% endfor %}
+    </optgroup>
+    {% endfor %}
+  </select>
+  <p class="hint">The AI model is told the matter’s court and kind of case, but no names and none of its documents.</p>
+  {% call parts.question_fields(models, providers, saved, chosen, true) %}{% endcall %}
+  <p class="notice" id="no-ai" hidden>This matter is set to no AI, so a question cannot be asked in it. You can change that under the matter’s details.</p>
+  <button type="submit">Ask</button>
+  <p class="error" id="error" role="alert" hidden></p>
+</form>
+{% if threads %}
+<h2>Earlier questions</h2>
+{{ parts.question_list(threads, matter_names) }}
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script><script src="/static/ask.js"></script>{% endblock %}

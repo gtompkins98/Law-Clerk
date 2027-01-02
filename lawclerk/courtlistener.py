@@ -1,6 +1,7 @@
 """Client for Free Law Project's CourtListener API.
 
-Only citation strings such as "517 U.S. 370" are sent. The brief's own words never are.
+A citation check sends only citation strings such as "517 U.S. 370", never the brief's own words. A legal
+question also sends the searches that the AI model writes.
 Limits on a free account are 5 requests a minute, 50 an hour and 125 a day, so the caller
 is told when to come back rather than being made to wait here.
 """
@@ -17,6 +18,15 @@ import httpx
 
 BASE = "https://www.courtlistener.com"
 LOOKUP_BATCH = 60  # the service looks up at most 60 citations a minute
+
+# The ids of the federal courts that a search can be limited to.
+COURTS = {
+    *"scotus cafc cadc ca1 ca2 ca3 ca4 ca5 ca6 ca7 ca8 ca9 ca10 ca11 almd alnd alsd akd azd ared arwd cacd".split(),
+    *"caed cand casd cod ctd ded dcd flmd flnd flsd gamd gand gasd hid idd ilcd ilnd ilsd innd insd iand iasd".split(),
+    *"ksd kyed kywd laed lamd lawd med mdd mad mied miwd mnd msnd mssd moed mowd mtd ned nvd nhd njd nmd nyed".split(),
+    *"nynd nysd nywd nced ncmd ncwd ndd ohnd ohsd oked oknd okwd ord paed pamd pawd rid scd sdd tned tnmd".split(),
+    *"tnwd txed txnd txsd txwd utd vtd vaed vawd waed wawd wvnd wvsd wied wiwd wyd".split(),
+}
 
 
 class CourtListenerError(Exception):
@@ -93,6 +103,40 @@ class CourtListener:
             "html": data.get("html_with_citations") or "",
             "plain": data.get("plain_text") or "",
         }
+
+    def search(self, query: str, by_meaning: bool, courts: list[str], after: str) -> list[dict[str, Any]]:
+        """Search decisions. Nonprecedential ones are included, and say so in their status."""
+        params = {"type": "o", "q": query, "stat_Published": "on", "stat_Unpublished": "on", "stat_Unknown": "on"}
+        params |= {"semantic": "true"} if by_meaning else {"order_by": "score desc"}
+        if courts:
+            params["court"] = " ".join(courts)
+        if after:
+            params["filed_after"] = after
+        data = self._request("GET", "/api/rest/v4/search/", params=params)
+        return [_result(row) for row in data.get("results") or []]
+
+
+def _result(row: dict[str, Any]) -> dict[str, Any]:
+    path = str(row.get("absolute_url") or "")
+    opinions = row.get("opinions") or []
+    cites = [str(cite) for cite in row.get("citation") or []]
+    # Courts cite the official reporters, so prefer those to U.S.P.Q. and the like.
+    official = [c for series in (r" U\.S\. ", r" F\.", r" S\. Ct\. ") for c in cites if re.search(series, c)]
+    number = str(row.get("docketNumber") or "")
+    court = str(row.get("court_citation_string") or "")
+    snippet = next((str(o["snippet"]) for o in opinions if o.get("snippet")), "")
+    return {
+        "case": str(row.get("cluster_id") or ""),
+        "name": row.get("caseName") or row.get("caseNameFull") or "",
+        "cite": (official or cites or [f"No. {number.removeprefix('No. ')}" if number else ""])[0],
+        "court": "" if court == "SCOTUS" else court,
+        "date": str(row.get("dateFiled") or ""),
+        "url": BASE + path if path.startswith("/opinion/") else "",
+        "opinions": [str(i) for i in row.get("sibling_ids") or [o["id"] for o in opinions if o.get("id")]],
+        "cited": int(row.get("citeCount") or 0),
+        "status": str(row.get("status") or ""),
+        "snippet": " ".join(re.sub(r"<[^>]+>", "", snippet).split())[:400],
+    }
 
 
 def _same_cite(cite: str, lines: list[str]) -> str | None:

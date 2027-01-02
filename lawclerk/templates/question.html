@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "parts.html" as parts %}
+{% block title %}{{ question.text | truncate(60) }} · Law Clerk{% endblock %}
+{% block main %}
+<p class="trail"><a href="/ask">Legal questions</a>{% if matter %} › <a href="/matters/{{ matter.id }}">{{ matter.name }}</a>{% endif %}</p>
+<h1 class="sr">Legal question</h1>
+<div id="turns" data-id="{{ question.id }}"></div>
+<div id="progress" class="notice" role="status" hidden></div>
+{% if ai %}
+<form id="ask" class="panel" data-thread="{{ question.id }}" hidden>
+  <label for="text">Follow-up question</label>
+  <textarea id="text" maxlength="20000" required></textarea>
+  {% call parts.question_fields(models, providers, saved, chosen, last.research) %} and the earlier ones with their answers{% endcall %}
+  <button type="submit">Ask</button>
+</form>
+{% endif %}
+<p class="error" id="error" role="alert" hidden></p>
+<p class="limits">This is research help, not a finished answer. Law Clerk does not check whether a case is still good law, so run KeyCite or Shepard’s. CourtListener lacks some decisions, and PTAB and TTAB decisions, statutes and rules are not searched. Read a case before you rely on it.</p>
+<p>{{ parts.delete("/api/questions/" ~ question.id, "Delete this question", "Delete it and its answers for good?", "/ask") }}</p>
+{% endblock %}
+{% block scripts %}<script src="/static/files.js"></script><script src="/static/ask.js"></script><script src="/static/question.js"></script>{% endblock %}
