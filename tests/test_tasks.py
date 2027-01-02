@@ -32,7 +32,7 @@ def test_the_menu_shows_the_documents_of_the_open_task(client):
     html = client.get(f"/documents/{first}").text
     menu = html[html.index('<nav class="menu"') : html.index("</nav>", html.index('<nav class="menu"'))]
     assert f'<a href="/documents/{first}" aria-current="true">' in menu
-    assert second not in menu
+    assert f"/documents/{second}" not in menu
     assert "No task yet" not in menu
     assert opened(client, f"/open/tasks/{motion}") == f"/documents/{first}"
     assert opened(client, f"/open/matters/{matter}") == f"/documents/{second}"
@@ -149,3 +149,102 @@ def test_the_matter_page_adds_to_the_task_in_the_menu(client):
         f"/api/matters/{matter}/documents", files={"file": ("b.txt", BRIEF.encode())}, data={"task": task}
     ).json()
     assert opened(client, f"/open/tasks/{task}") == f"/documents/{sent['id']}"
+
+
+def reuse(client, document, place):
+    return client.post(f"/api/documents/{document}/places", json={"matter": place})
+
+
+def set_ai(client, made, ai):
+    details = {"client": made["id"], "name": "M", "court": "", "case_number": "", "area": "", "ai": ai}
+    assert client.put(f"/api/matters/{made['matter']}", json=details).status_code == 200
+
+
+def test_a_document_can_be_used_in_a_second_task(client):
+    matter = new_matter(client, "Acme")["matter"]
+    one, two = new_task(client, matter, "One"), new_task(client, matter, "Two")
+    document = put_in(client, f"{matter}/{one}", "shared.txt")
+    elsewhere = put_in(client, new_matter(client, "Other client")["matter"], "theirs.txt")
+    offered = client.get(f"/tasks/{two}").text
+    assert f'data-reuse="{document}"' in offered and elsewhere not in offered
+    assert offered.index("data-reuse") < offered.index("New document…")
+    assert f'data-reuse="{document}"' not in client.get(f"/tasks/{one}").text
+
+    assert reuse(client, document, f"{matter}/{two}").status_code == 200
+    assert opened(client, f"/open/tasks/{one}") == f"/documents/{document}"
+    second = opened(client, f"/open/tasks/{two}")
+    assert second == f"/documents/{document}?in={matter}/{two}"
+    html = client.get(second).text
+    assert "<summary><span>Two</span>" in html and "Also in" in html and "Remove from this task" in html
+
+    gone = client.delete(f"/api/documents/{document}/places", params={"place": f"{matter}/{one}"})
+    assert gone.status_code == 200
+    assert opened(client, f"/open/tasks/{one}") == f"/tasks/{one}"
+    assert opened(client, f"/open/tasks/{two}") == f"/documents/{document}"
+    last = client.delete(f"/api/documents/{document}/places", params={"place": f"{matter}/{two}"})
+    assert last.status_code == 400
+
+
+def test_using_a_document_with_no_task_gives_it_one(client):
+    matter = new_matter(client, "Acme")["matter"]
+    task, document = new_task(client, matter), put_in(client, matter)
+    reuse(client, document, f"{matter}/{task}")
+    html = client.get(f"/documents/{document}").text
+    assert "No task yet" not in html and "Also in" not in html
+
+
+def test_moving_one_place_leaves_the_others(client):
+    matter = new_matter(client, "Acme")["matter"]
+    one, two, three = (new_task(client, matter, name) for name in ("One", "Two", "Three"))
+    document = put_in(client, f"{matter}/{one}")
+    reuse(client, document, f"{matter}/{two}")
+    path = f"/api/documents/{document}"
+    moved = client.put(path, json={"matter": f"{matter}/{three}", "source": f"{matter}/{two}"}).json()
+    assert moved["place"] == f"{matter}/{three}"
+    assert opened(client, f"/open/tasks/{one}") == f"/documents/{document}"
+    assert opened(client, f"/open/tasks/{two}") == f"/tasks/{two}"
+    assert client.put(path, json={"matter": "", "source": f"{matter}/{one}"}).status_code == 400
+    assert client.put(path, json={"matter": matter, "source": f"{matter}/{two}"}).status_code == 409
+
+
+def test_deleting_a_matter_keeps_documents_used_in_another(client):
+    first, second = new_matter(client, "Acme"), None
+    second = client.post(f"/api/clients/{first['id']}/matters", json={"name": "Second"}).json()["matter"]
+    shared, alone = put_in(client, first["matter"]), put_in(client, first["matter"])
+    reuse(client, shared, second)
+    client.delete(f"/api/matters/{first['matter']}")
+    assert client.get(f"/documents/{alone}").status_code == 404
+    assert opened(client, f"/open/matters/{second}") == f"/documents/{shared}"
+    client.delete(f"/api/clients/{first['id']}")
+    assert client.get(f"/documents/{shared}").status_code == 404
+
+
+@pytest.mark.parametrize("how", ["used", "removed", "matter deleted"])
+def test_no_ai_follows_a_document_wherever_it_is_used(client, how):
+    client.put("/api/keys", json={"service": "anthropic", "key": "k"})
+    made = new_matter(client, "Acme")
+    other = client.post(f"/api/clients/{made['id']}/matters", json={"name": "Open"}).json()["matter"]
+    set_ai(client, made, False)
+    document = put_in(client, made["matter"])
+    assert "(no AI)" in client.get(f"/matters/{other}").text
+    reuse(client, document, other)
+    if how == "removed":
+        client.delete(f"/api/documents/{document}/places", params={"place": made["matter"]})
+    elif how == "matter deleted":
+        client.delete(f"/api/matters/{made['matter']}")
+    model = "claude-opus-5-6"
+    refused = client.post(f"/api/documents/{document}/checks", json={"model": model})
+    assert refused.status_code == 400 and "no AI" in refused.json()["detail"]
+    refused = client.post(f"/api/matters/{other}/fill", json={"document": document, "model": model})
+    assert refused.status_code == 400 and "no AI" in refused.json()["detail"]
+
+
+def test_others_documents_cannot_be_reused(hosted):  # noqa: F811
+    a, b = hosted(), hosted()
+    a.post("/api/sign-in", json={"credential": "a"})
+    b.post("/api/sign-in", json={"credential": "b"})
+    theirs, mine = new_matter(a, "Acme")["matter"], new_matter(b, "Mine")["matter"]
+    document, own = put_in(a, theirs), put_in(b, mine)
+    assert reuse(b, document, mine).status_code == 404
+    assert reuse(b, own, theirs).status_code == 404
+    assert b.delete(f"/api/documents/{document}/places", params={"place": theirs}).status_code == 404

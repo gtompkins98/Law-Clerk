@@ -40,23 +40,48 @@ document.addEventListener("keydown", (event) => {
   open.querySelector("summary").focus();
 });
 
+const place = document.querySelector(".files")?.dataset.place;
+const openDocument = (id) => (location.href = `/documents/${id}${place ? `?in=${place}` : ""}`);
+
+const addOpen = document.getElementById("add-open");
+const addList = document.getElementById("add-list");
+addOpen?.addEventListener("click", () => {
+  addList.hidden = !addList.hidden;
+  addOpen.setAttribute("aria-expanded", String(!addList.hidden));
+  if (!addList.hidden) addList.scrollIntoView({ block: "nearest" });
+});
+for (const button of document.querySelectorAll("[data-reuse]")) {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    showMenuError("");
+    try {
+      await call("POST", `/api/documents/${button.dataset.reuse}/places`, { matter: place });
+      openDocument(button.dataset.reuse);
+    } catch (error) {
+      showMenuError(error.message);
+      button.disabled = false;
+    }
+  });
+}
+
 const menuFile = document.getElementById("menu-file");
 menuFile?.addEventListener("change", async () => {
   if (!menuFile.files.length) return;
   const label = document.getElementById("menu-adding");
+  const wording = label.textContent;
   const body = new FormData();
   body.append("file", menuFile.files[0]);
-  body.append("place", menuFile.dataset.place);
+  body.append("place", place);
   showMenuError("");
   menuFile.disabled = true;
   label.textContent = "Adding…";
   try {
-    location.href = `/documents/${(await call("POST", "/api/documents", body)).id}`;
+    openDocument((await call("POST", "/api/documents", body)).id);
   } catch (error) {
     showMenuError(error.message);
     menuFile.disabled = false;
     menuFile.value = "";
-    label.textContent = "Add document";
+    label.textContent = wording;
   }
 });
 

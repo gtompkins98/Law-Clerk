@@ -1,7 +1,8 @@
 """Clients, their matters, the tasks in each matter, and the documents in each task.
 
 A document with no matter is "unfiled", and one in a matter can have no task yet. Documents kept before
-there were tasks have no "task" field, which means the same. A name the app made up is marked default_name, and only
+there were tasks have no "task" field, which means the same. A document can be in several places: "matter" and
+"task" are the first, and "also" lists any others. A name the app made up is marked default_name, and only
 such names and blank details are ever filled in by AI, so nothing a person typed is replaced.
 """
 
@@ -13,7 +14,14 @@ from datetime import UTC, datetime
 from .details import squash
 from .store import Record, Store
 
+Place = tuple[str, str]  # a matter and a task in it; either can be empty
+
 DETAILS = ("court", "case_number", "area")
+
+
+def places_of(document: Record) -> list[Place]:
+    first = (document["matter"], document.get("task", ""))
+    return [first, *((place["matter"], place["task"]) for place in document.get("also", []))]
 
 
 class Library:
@@ -42,7 +50,9 @@ class Library:
     def documents(self, matter: str | None = None) -> list[Record]:
         found = self.store.list_items("documents", self.user)
         return sorted(
-            (d for d in found if matter is None or d["matter"] == matter), key=lambda d: d["created"], reverse=True
+            (d for d in found if matter is None or any(m == matter for m, _ in places_of(d))),
+            key=lambda d: d["created"],
+            reverse=True,
         )
 
     def checks(self, document: str) -> list[Record]:
@@ -53,6 +63,10 @@ class Library:
             return True
         matter = self.get("matters", matter_id)
         return bool(matter and matter["ai"])
+
+    def ai_allowed_for(self, document: Record) -> bool:
+        """One matter set to no AI is enough to keep a document from AI, whatever other matters it is in."""
+        return not document.get("no_ai") and all(self.ai_allowed(matter) for matter, _ in places_of(document))
 
     # --- Adding and changing ------------------------------------------------------------
 
@@ -95,6 +109,31 @@ class Library:
         self.store.save_file(document["id"], data)
         self.store.save_item("documents", document["id"], document)
         return document
+
+    def set_places(self, document: Record, places: list[Place], **fields: bool) -> None:
+        # In a matter, "no task" means only that it has none there yet.
+        sorted_in = {matter for matter, task in places if task}
+        kept = [p for p in dict.fromkeys(places) if p[1] or p[0] not in sorted_in]
+        if len(kept) > 1:
+            kept = [p for p in kept if p[0]]  # nor is it unfiled
+        (matter, task), *others = kept
+        also = [{"matter": m, "task": t} for m, t in others]
+        self.store.update_item("documents", document["id"], {"matter": matter, "task": task, "also": also} | fields)
+
+    def move(self, document: Record, source: Place, target: Place) -> None:
+        fields = {"no_ai": False} if source[0] != target[0] and not document.get("also") else {}
+        self.set_places(document, [target if p == source else p for p in places_of(document)], **fields)
+
+    def leave(self, document: Record, gone: list[Place]) -> bool:
+        """Take a document out of some of its places. False if it has no others, and then nothing changes.
+
+        If it came from a matter set to no AI, it stays that way, so taking it out never loosens the setting.
+        """
+        rest = [p for p in places_of(document) if p not in gone]
+        if not rest:
+            return False
+        self.set_places(document, rest, no_ai=not self.ai_allowed_for(document))
+        return True
 
     def rename_client(self, client: Record, name: str) -> None:
         self.store.update_item("clients", client["id"], self._renamed(client, name, "New client", self.clients()))
@@ -174,13 +213,16 @@ class Library:
     def delete_task(self, task: Record) -> None:
         """Its documents stay in the matter, with no task."""
         for document in self.documents(task["matter"]):
-            if document.get("task") == task["id"]:
-                self.store.update_item("documents", document["id"], {"task": ""})
+            here = (task["matter"], task["id"])
+            if here in places_of(document):
+                self.set_places(document, [(here[0], "") if p == here else p for p in places_of(document)])
         self.store.delete_item("tasks", task["id"])
 
     def delete_matter(self, matter: Record) -> None:
+        """Deletes its documents too, except those that are also in another matter."""
         for document in self.documents(matter["id"]):
-            self.delete_document(document)
+            if not self.leave(document, [p for p in places_of(document) if p[0] == matter["id"]]):
+                self.delete_document(document)
         for task in self.tasks(matter["id"]):
             self.store.delete_item("tasks", task["id"])
         self.store.delete_item("matters", matter["id"])

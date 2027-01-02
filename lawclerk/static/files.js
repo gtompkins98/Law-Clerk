@@ -24,8 +24,9 @@ for (const form of document.querySelectorAll("[data-send]")) {
     const body = Object.fromEntries(new FormData(form));
     if ("ai" in body) body.ai = body.ai === "yes";
     const made = await call(form.dataset.method, form.dataset.send, body);
-    if (form.dataset.go === "check") location.href = `/checks/${made.id}`;
+    if (form.dataset.go === "check") location.href = `/checks/${made.id}${location.search}`;
     else if (form.dataset.go === "matter" || body.matter === "new") location.href = `/matters/${made.matter}`;
+    else if (form.dataset.go === "move") location.href = `${location.pathname}?in=${made.place}`;
     else location.reload();
   });
 }

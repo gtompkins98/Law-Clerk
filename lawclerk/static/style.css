@@ -96,8 +96,16 @@ button.quiet { background: none; border: 1px solid var(--edge); color: var(--acc
 .pages a span { max-width: 100%; }
 .add { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 9.5rem; border: 2px dashed var(--edge); border-radius: 8px; color: var(--accent); font-size: .875rem; font-weight: 400; text-align: center; cursor: pointer; }
 .add::before { content: "+"; font-size: 1.75rem; line-height: 1.2; }
-.add input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .add:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.add { background: none; white-space: normal; }
+.choices { margin-top: .75rem; background: var(--paper); border: 1px solid var(--edge); border-radius: 6px; padding: .6rem; }
+.choices ul { list-style: none; margin: .4rem 0; padding: 0; max-height: 18rem; overflow-y: auto; }
+.choices li button { display: block; width: 100%; padding: .5rem; border-radius: 4px; background: none; color: var(--ink); font-weight: 400; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.choices li button:hover { background: var(--chosen); }
+.choices small { display: block; color: var(--soft); font-size: .85rem; }
+.fresh { position: relative; display: block; padding: .6rem .5rem; border: 1px dashed var(--edge); border-radius: 4px; color: var(--accent); text-align: center; }
+.fresh:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.add input, .fresh input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .foot { display: flex; justify-content: space-between; margin: auto 0 0; padding-top: 1rem; border-top: 1px solid var(--line); }
 .foot a[aria-current] { font-weight: 600; }
 @media (max-width: 52rem) {

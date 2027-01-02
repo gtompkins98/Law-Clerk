@@ -16,6 +16,9 @@
 {% endmacro %}
 {% macro new(kind) %}<button type="button" class="plain" data-new="new-{{ kind }}" aria-expanded="false" aria-label="New {{ kind }}">New</button>{% endmacro %}
 {% set at = menu %}
+{% macro upload(style) %}
+<label class="{{ style }}"><input type="file" id="menu-file" accept=".docx,.pdf,.txt"><span id="menu-adding">{{ "Add document" if style == "add" else "New document…" }}</span></label>
+{% endmacro %}
 <nav class="menu" aria-label="Client, matter and task">
   <div class="level">
     <div class="head"><span class="label">Client</span>{{ new("client") }}</div>
@@ -45,14 +48,29 @@
   {% endif %}
   <p class="error" id="menu-error" role="alert" hidden></p>
   {% if at.matter or at.show_unfiled %}
-  <div class="files">
+  <div class="files" data-place="{{ at.place }}">
     <p class="label">{{ "Documents" if at.matter else "Unfiled documents" }}</p>
     <div class="pages">
       {% for item in (at.documents if at.matter else at.unfiled) %}
-      <a href="/documents/{{ item.id }}" {% if at.document and item.id == at.document.id %}aria-current="true"{% endif %}><img src="/documents/{{ item.id }}/thumbnail" alt="" loading="lazy"><span>{{ item.title }}</span></a>
+      <a href="/documents/{{ item.id }}{{ item.query }}" {% if at.document and item.id == at.document.id %}aria-current="true"{% endif %}><img src="/documents/{{ item.id }}/thumbnail" alt="" loading="lazy"><span>{{ item.title }}</span></a>
       {% endfor %}
-      <label class="add"><input type="file" id="menu-file" accept=".docx,.pdf,.txt" data-place="{{ at.matter.id if at.matter else "" }}{{ "/" ~ at.task.id if at.task else "" }}"><span id="menu-adding">Add document</span></label>
+      {% if at.reuse %}
+      <button type="button" class="add" id="add-open" aria-expanded="false" aria-controls="add-list">Add document</button>
+      {% else %}
+      {{ upload("add") }}
+      {% endif %}
     </div>
+    {% if at.reuse %}
+    <div id="add-list" class="choices" hidden>
+      <p class="label">Add from this client</p>
+      <ul>
+        {% for item in at.reuse %}
+        <li><button type="button" data-reuse="{{ item.id }}"><span>{{ item.title }}</span><small>{{ item.where }}{% if item.no_ai %} (no AI){% endif %}</small></button></li>
+        {% endfor %}
+      </ul>
+      {{ upload("fresh") }}
+    </div>
+    {% endif %}
   </div>
   {% endif %}
   <p class="foot"><a href="/unfiled" {% if at.show_unfiled %}aria-current="true"{% endif %}>Unfiled documents</a><span class="count">{{ at.unfiled | length }}</span></p>

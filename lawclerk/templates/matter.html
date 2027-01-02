@@ -13,7 +13,7 @@
 <p class="error" id="error" role="alert" hidden></p>
 
 <h2>Documents</h2>
-{% if documents %}{{ parts.document_list(documents, latest, task_names) }}{% else %}<p>No documents yet.</p>{% endif %}
+{% if documents %}{{ parts.document_list(documents, latest) }}{% else %}<p>No documents yet.</p>{% endif %}
 <form id="add-document" class="panel" data-matter="{{ matter.id }}">
   <label for="file">Add a document</label>
   <input type="file" id="file" name="file" accept=".docx,.pdf,.txt" required>
@@ -68,6 +68,6 @@
   <p class="hint">Either way, a citation check sends citations such as “517 U.S. 370” to CourtListener, never the document’s words.</p>
   <button type="submit">Save details</button>
 </form>
-<p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(documents | length, "document") | trim) ~ " for good?", ("/clients/" ~ client.id) if client else "/") }}</p>
+<p>{{ parts.delete("/api/matters/" ~ matter.id, "Delete this matter", "Delete this matter and " ~ (parts.count(only_here, "document") | trim) ~ " for good?" ~ (" Documents also in another matter stay there." if only_here < documents | length else ""), ("/clients/" ~ client.id) if client else "/") }}</p>
 {% endblock %}
 {% block scripts %}<script src="/static/files.js"></script>{% endblock %}
